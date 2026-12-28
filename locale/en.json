@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Sweet Fish mascot",
-    "description": "A chibi blue whale girl standee docked at the bottom-right corner of the app. Click the standee and she says a short line; the small button at the top-right collapses her into a round avatar and back. Pure client-side decoration: it reads no session data and makes no model calls. Disable or uninstall the plugin to remove her."
+    "description": "Sweet Fish mascot and growth panel: a bottom-right standee plus settings, personality, emotion and a memory map. The zero-start persona grows through real conversation; everything stays on this device."
   }
 }

@@ -4,10 +4,10 @@ Working agreement for AI assistants and human contributors taking over this repo
 
 ## What this project is
 
-A purely client-side decorative plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish stays in the bottom-right corner of the app. Clicking the standee cycles through a line of dialogue (the bubble hides itself after about 9 seconds); the "–" button at the top-right collapses her into a 56px round avatar, and clicking the avatar expands her again. The collapsed state lives in browser `localStorage` under `sweetfish.mascot.collapsed`.
+A plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish stays in the bottom-right corner of the app, and a Sweet Fish settings page shows her settings, personality, emotion and memory map. Clicking the standee cycles through a line of dialogue (the bubble hides itself after about 9 seconds); the "–" button at the top-right collapses her into a 56px round avatar, and clicking the avatar expands her again. The collapsed state lives in browser `localStorage` under `sweetfish.mascot.collapsed`.
 
-- Registers only `sweetfish-mascot` under `shell.overlay`. It reads no session data, calls no model, and makes no network requests.
-- The host half `index.js` injects the active persona into DSH via `systemPrompt.context`; all mascot rendering lives in the browser half `client.js`.
+- Registers `sweetfish-mascot` under `shell.overlay` and a `sweetfish` page under `settings.section`. It reads no session data, calls no model, and makes no network requests.
+- The host half `index.js` injects the active persona into DSH via `systemPrompt.context`, and serves the local state API at `/api/sweet-fish/*`. All rendering (mascot + panel) lives in the browser half `client.js`.
 - The supported DSH range is declared in `package.json` under `engines.dsh` (currently `^0.4.0-rc.1`).
 - The package also bundles its zero-start initial persona at `persona/AGENT.md`. The host half injects it into every DSH conversation through `systemPrompt.context` (`sweet-fish:persona`, order 260), so no separate `dsh-agent-md` install is required. If a non-empty `$DSH_HOME/AGENT.md` exists, that living file is injected instead; otherwise the bundled seed is used. Sweet Fish never writes or overwrites either file. Only the basics are fixed (call the user 「主人」, be honest, never fabricate memories or feelings); personality grows from real conversation. It contains no old persona, backstory or memories.
 
@@ -16,8 +16,9 @@ A purely client-side decorative plugin for DeepSeek Harness (DSH): a chibi blue 
 | Path | Purpose |
 | --- | --- |
 | `index.js` | Host-half entry: injects the active persona into `systemPrompt.context` (living `$DSH_HOME/AGENT.md` or bundled seed) |
-| `client.template.js` | Browser-half source template with two image placeholders |
+| `client.template.js` | Browser-half source template (mascot + settings panel) with two image placeholders |
 | `client.js` | Build output: template plus embedded image data URIs; this is what the plugin loads |
+| `index.js` (host) | Also owns local state under `$DSH_HOME/sweet-fish/state.json` and the `/api/sweet-fish` API (settings, emotion check-in, memories) |
 | `assets/standee.webp`, `assets/avatar.webp` | Standee and avatar artwork |
 | `persona/AGENT.md` | Bundled zero-start initial persona (Chinese); injected automatically as the fallback seed when no living `$DSH_HOME/AGENT.md` is present |
 | `locale/zh.json`, `locale/en.json` | Plugin-page title and description |
@@ -58,7 +59,7 @@ node scripts/build.mjs
 
 ### What the self-check covers
 
-`node scripts/check.mjs` checks: manifest and exported files, `locale/*.json`, script syntax, `client.js` matching a rebuild from template and assets, secret and sensitive-file scanning, and a browser-half smoke test (module load, dictionary and slot registration, rendered element tree).
+`node scripts/check.mjs` checks: manifest and exported files, `locale/*.json`, script syntax, `client.js` matching a rebuild from template and assets, secret and sensitive-file scanning, Host persona injection, the local state API (settings / emotion check-in / memory create, recall, delete, persistence), and a browser-half smoke test (module load, dictionary and slot registration, mascot render, settings-section registration).
 
 ### Manual verification (when practical before merge)
 
@@ -68,6 +69,7 @@ node scripts/build.mjs
 4. Click the "–" button: she collapses into a 56px round avatar, stays collapsed after a refresh, and expands when the avatar is clicked.
 5. Disable `dsh-sweet-fish` on the Plugins page: the standee disappears.
 6. Switch the UI to English: bubble text and tooltips use the English copy.
+7. Open **Settings → Sweet Fish**: check the Settings / Personality / Emotion / Memory tabs. Toggle a setting, record a mood, add a memory with tags, select its graph node, recall it once, then delete it.
 
 ## Commit messages
 

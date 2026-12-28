@@ -2,13 +2,14 @@
 /**
  * Sweet Fish 桌宠 · 仓库自检
  * 用法：node scripts/check.mjs
- * 覆盖：清单与导出、本地化 JSON、语法、client.js 与模板/素材一致性、密钥与敏感文件扫描、Host 人格注入与 Client 半端冒烟。
+ * 覆盖：清单与导出、本地化 JSON、语法、client.js 与模板/素材一致性、密钥与敏感文件扫描、Host 状态 API、人格注入与 Client 双入口冒烟。
  */
-import { readFileSync, existsSync, statSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
+import { Readable } from 'node:stream';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fails = [];
@@ -145,10 +146,12 @@ if (loaded) {
   check('模块 id 为 dsh-sweet-fish', loaded.id === 'dsh-sweet-fish');
   const React = {
     Fragment: Symbol('Fragment'),
-    createElement: (type, props, ...children) => ({ type, props, children }),
+    Component: class { constructor(props) { this.props = props; } },
+    createElement: (type, props, ...children) => ({ type, props: Object.assign({}, props || {}, children.length ? { children: children.length === 1 ? children[0] : children } : {}), children }),
     useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
     useRef: (v) => ({ current: v }),
     useEffect: () => {},
+    useCallback: (fn) => fn,
   };
   let mod = null;
   try {
@@ -163,8 +166,8 @@ if (loaded) {
   if (mod) {
     check('模块声明注入 slots 与 locale', JSON.stringify(mod.inject) === JSON.stringify(['slots', 'locale']));
     const dicts = {};
-    let slotInject = null;
-    let registered = null;
+    const slotInjects = [];
+    const registrations = [];
     const disposers = [];
     const ctx = {
       effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); },
@@ -173,8 +176,8 @@ if (loaded) {
         bind(ns) { return (k) => dicts[ns]?.zh?.[k] ?? k; },
       },
       slots: {
-        inject(name, fn) { slotInject = name; fn(); },
-        register(opt, fn) { registered = { opt, fn }; return () => {}; },
+        inject(name, fn) { slotInjects.push(name); fn(); },
+        register(opt, fn) { registrations.push({ opt, fn }); return () => {}; },
       },
     };
     try {
@@ -184,13 +187,18 @@ if (loaded) {
       check('apply 不抛错', false, e.message);
     }
     check('注册 sweetfish 的 zh/en 字典', Boolean(dicts.sweetfish?.zh && dicts.sweetfish?.en));
-    check('注入 shell.overlay', slotInject === 'shell.overlay');
-    check('注册 sweetfish-mascot（order 60）', registered?.opt?.name === 'shell.overlay' && registered?.opt?.id === 'sweetfish-mascot' && registered?.opt?.order === 60);
+    check('注入 shell.overlay 与 settings.section', slotInjects.includes('shell.overlay') && slotInjects.includes('settings.section'));
+    const mascotReg = registrations.find((r) => r.opt?.id === 'sweetfish-mascot');
+    const panelReg = registrations.find((r) => r.opt?.id === 'sweetfish');
+    check('注册 sweetfish-mascot（order 60）', mascotReg?.opt?.name === 'shell.overlay' && mascotReg?.opt?.order === 60);
+    check('注册 Sweet Fish 设置页（order 48）', panelReg?.opt?.name === 'settings.section' && panelReg?.opt?.order === 48 && typeof panelReg?.opt?.label === 'function');
     const lines = ['line0', 'line1', 'line2', 'line3', 'line4', 'line5'];
     check('zh/en 各含 6 句台词', lines.every((k) => dicts.sweetfish?.zh?.[k] && dicts.sweetfish?.en?.[k]));
-    if (registered) {
+    const panelKeys = ['tab_settings', 'tab_personality', 'tab_emotion', 'tab_memory', 'trait_warmth', 'mood_calm', 'kind_fact', 'mem_save', 'memory_empty_title'];
+    check('zh/en 面板文案键齐全', panelKeys.every((k) => dicts.sweetfish?.zh?.[k] && dicts.sweetfish?.en?.[k]));
+    if (mascotReg) {
       try {
-        const rootEl = registered.fn();
+        const rootEl = mascotReg.fn();
         check('渲染入口返回 Mascot 元素', Boolean(rootEl) && typeof rootEl.type === 'function' && typeof rootEl.props?.t === 'function');
         const comp = rootEl.type(rootEl.props);
         check('Mascot 返回根 Fragment（style + 容器）', comp?.type === React.Fragment && comp.children?.length === 2);
@@ -201,25 +209,91 @@ if (loaded) {
         check('渲染入口返回元素树', false, e.message);
       }
     }
+    if (panelReg) {
+      try {
+        const el = panelReg.fn({});
+        check('设置页工厂返回 PanelBoundary 元素', Boolean(el) && typeof el.type === 'function' && typeof el.props?.children?.type === 'function');
+        const dash = el.props.children;
+        const tree = dash.type(dash.props);
+        check('设置页初始渲染加载态', Boolean(tree) && tree.type === React.Fragment && tree.children?.length === 2 && tree.children[1]?.props?.className === 'sf-root');
+      } catch (e) {
+        check('设置页初始渲染加载态', false, e.message);
+      }
+    }
     for (const d of disposers) {
       try { d(); } catch { /* ignore */ }
     }
   }
 }
 
-// ---- Host half: persona injection ----
+// ---- Host half: persona injection + local state API ----
 let host = null;
 try { host = await import(pathToFileURL(path.join(root, 'index.js')).href + '?check=' + Date.now()); check('Host 入口可导入', Boolean(host && typeof host.apply === 'function')); } catch (e) { check('Host 入口可导入', false, e.message); }
 if (host) {
-  check('Host 声明注入 systemPrompt', Array.isArray(host.inject) && host.inject.includes('systemPrompt'));
+  check('Host 声明注入 systemPrompt 与 webServer', Array.isArray(host.inject) && host.inject.includes('systemPrompt') && host.inject.includes('webServer'));
   let personaReg = null;
-  const hostCtx = { effect(fn) { fn(); }, systemPrompt: { context(opts) { personaReg = opts; return () => {}; } } };
+  let apiReg = null;
+  const hostDisposers = [];
+  const prevHome = process.env.DSH_HOME;
+  const tempHome = mkdtempSync(path.join(root, '.check-dsh-'));
+  process.env.DSH_HOME = tempHome;
+  const hostCtx = {
+    effect(fn) { const dispose = fn(); if (typeof dispose === 'function') hostDisposers.push(dispose); },
+    systemPrompt: { context(opts) { personaReg = opts; return () => {}; } },
+    webServer: { register(route) { apiReg = route; return () => {}; } },
+  };
   try { host.apply(hostCtx); check('Host 注册 sweet-fish:persona（order 260）', personaReg?.name === 'sweet-fish:persona' && personaReg?.order === 260 && typeof personaReg?.text === 'function'); } catch (e) { check('Host 注册 sweet-fish:persona（order 260）', false, e.message); }
+  check('Host 注册本地状态 API（/api/sweet-fish）', apiReg?.kind === 'prefix' && apiReg?.path === '/api/sweet-fish' && typeof apiReg?.handler === 'function');
   const missingHome = path.join(root, '.check-missing-dsh-home');
   const fallback = host.buildPersonaContext(missingHome);
   check('全局人格缺失时回退到包内种子', fallback.includes('## 人格设定（Sweet Fish）') && fallback.includes('# 初始的你'));
   check('注入人格称呼对方为「主人」', fallback.includes('称呼对方「主人」'));
   check('注入人格声明不编造记忆与经历', fallback.includes('不编造记忆、感受和经历'));
+  const callRoute = (method, urlPath, body) => new Promise((resolve, reject) => {
+    const chunks = [];
+    let status = 200;
+    const req = Readable.from(body === undefined ? [] : [JSON.stringify(body)]);
+    req.method = method;
+    req.url = '/api/sweet-fish' + urlPath;
+    req.headers = body === undefined ? {} : { 'content-type': 'application/json' };
+    const res = {
+      writeHead(code, headers) { status = code; },
+      end(chunk) {
+        if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        try { resolve({ status, body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }); } catch (e) { reject(e); }
+      },
+    };
+    Promise.resolve(apiReg.handler(req, res)).catch(reject);
+  });
+  try {
+    if (apiReg && typeof apiReg.handler === 'function') {
+      const initial = await callRoute('GET', '/state');
+      check('API GET /state 返回初始状态', initial.status === 200 && initial.body.ok && initial.body.state.settings.showMascot === true && initial.body.state.memories.length === 0 && initial.body.state.personality.traits.every((x) => x.confidence === 0) && initial.body.meta.personaSource === 'bundled');
+      const inj1 = typeof personaReg?.text === 'function' ? personaReg.text() : '';
+      check('API 初始允许注入 Sweet Fish 人格', inj1.includes('## 人格设定（Sweet Fish）'));
+      const set1 = await callRoute('POST', '/settings', { reduceMotion: true, injectPersona: false, showMascot: false });
+      check('API POST /settings 持久化设置', set1.status === 200 && set1.body.state.settings.reduceMotion === true && set1.body.state.settings.showMascot === false && set1.body.state.settings.injectPersona === false);
+      const inj2 = typeof personaReg?.text === 'function' ? personaReg.text() : 'x';
+      check('关闭注入后 Host 返回空人格文本', inj2 === '');
+      const ci = await callRoute('POST', '/emotion/checkin', { mood: 'joy', energy: 0.8 });
+      check('API POST /emotion/checkin 记录情绪', ci.status === 200 && ci.body.state.emotion.current.id === 'joy' && Math.abs(ci.body.state.emotion.current.energy - 0.8) < 1e-9 && ci.body.state.emotion.history.length === 1);
+      const mem = await callRoute('POST', '/memories', { title: 'First memory', content: 'A check-in from the self test.', kind: 'event', tags: ['test', 'owner'], importance: 4, emotion: 'joy' });
+      const memId = mem.body.createdId;
+      check('API POST /memories 新建记忆', mem.status === 200 && typeof memId === 'string' && mem.body.state.memories.length === 1 && mem.body.state.memories[0].tags.length === 2);
+      const rec = await callRoute('POST', '/memories/recall', { id: memId });
+      check('API POST /memories/recall 记录被想起', rec.status === 200 && rec.body.state.memories[0].recallCount === 1);
+      const del = await callRoute('POST', '/memories/delete', { id: memId });
+      check('API POST /memories/delete 删除记忆', del.status === 200 && del.body.state.memories.length === 0);
+      const persisted = JSON.parse(readFileSync(path.join(tempHome, 'sweet-fish', 'state.json'), 'utf8'));
+      check('状态已真实落盘到本地 JSON', persisted.settings.reduceMotion === true && Array.isArray(persisted.memories));
+    }
+  } catch (e) {
+    check('本地状态 API 冒烟', false, e.message);
+  } finally {
+    for (const d of hostDisposers) { try { d(); } catch { /* ignore */ } }
+    if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
+    rmSync(tempHome, { recursive: true, force: true });
+  }
 }
 
 console.log('');
