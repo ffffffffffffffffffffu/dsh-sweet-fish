@@ -4,7 +4,7 @@
  * 用法：node scripts/check.mjs
  * 覆盖：清单与导出、本地化 JSON、语法、client.js 与模板/素材一致性、密钥与敏感文件扫描、Host 状态 API、人格注入与 Client 双入口冒烟。
  */
-import { readFileSync, existsSync, statSync, readdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -66,8 +66,8 @@ for (const lang of ['zh', 'en']) {
   }
 }
 
-const persona = existsSync(path.join(root, 'persona/AGENT.md')) ? readText('persona/AGENT.md') : '';
-check('persona/AGENT.md 存在且非空', persona.trim().length > 100);
+const persona = existsSync(path.join(root, 'persona/brain.md')) ? readText('persona/brain.md') : '';
+check('persona/brain.md 存在且非空', persona.trim().length > 100);
 check('内置人格称呼对方为「主人」', persona.includes('称呼对方「主人」'));
 check('内置人格没有继承旧设定', !['大肥鱼', '赵颖', '陆婷', '壳、刺、沉'].some((word) => persona.includes(word)));
 check('内置人格声明不编造记忆与经历', persona.includes('不编造记忆、感受和经历'));
@@ -285,9 +285,15 @@ if (host) {
   try {
     if (apiReg && typeof apiReg.handler === 'function') {
       const initial = await callRoute('GET', '/state');
-      check('API GET /state 返回初始状态', initial.status === 200 && initial.body.ok && initial.body.state.settings.showMascot === true && initial.body.state.memories.length === 0 && initial.body.state.personality.traits.every((x) => x.confidence === 0) && initial.body.meta.personaSource === 'bundled');
+      check('API GET /state 返回初始状态', initial.status === 200 && initial.body.ok && initial.body.state.settings.showMascot === true && initial.body.state.memories.length === 0 && initial.body.state.personality.traits.every((x) => x.confidence === 0) && initial.body.meta.personaSource === 'living' && existsSync(path.join(tempHome, 'brain.md')));
       const inj1 = typeof personaReg?.text === 'function' ? personaReg.text() : '';
       check('API 初始允许注入 Sweet Fish 人格', inj1.includes('## 人格设定（Sweet Fish）'));
+      check('首次加载把种子复制为个人 brain.md', existsSync(path.join(tempHome, 'brain.md')) && readFileSync(path.join(tempHome, 'brain.md'), 'utf8').includes('# 初始的你'));
+      const markerText = '# 初始的你\n\n这是主人自己的 brain.md，不能被覆盖。\n';
+      writeFileSync(path.join(tempHome, 'brain.md'), markerText, 'utf8');
+      const seededPath = host.ensurePersonalBrain(tempHome);
+      check('已有个人 brain.md 不会被种子覆盖', seededPath === path.join(tempHome, 'brain.md') && readFileSync(seededPath, 'utf8') === markerText);
+      writeFileSync(path.join(tempHome, 'brain.md'), readFileSync(path.join(root, 'persona', 'brain.md'), 'utf8'), 'utf8');
       const set1 = await callRoute('POST', '/settings', { reduceMotion: true, injectPersona: false, showMascot: false });
       check('API POST /settings 持久化设置', set1.status === 200 && set1.body.state.settings.reduceMotion === true && set1.body.state.settings.showMascot === false && set1.body.state.settings.injectPersona === false);
       const inj2 = typeof personaReg?.text === 'function' ? personaReg.text() : 'x';
