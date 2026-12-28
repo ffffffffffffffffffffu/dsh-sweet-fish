@@ -14,7 +14,7 @@ Sweet Fish is a purely client-side decorative plugin for [DeepSeek Harness](http
 
 ### Sweet Fish panel
 
-Open **Settings → Sweet Fish** inside DSH:
+Open **Sweet Fish** from the left sidebar, or **Settings → Sweet Fish** inside DSH:
 
 - **Settings** — show or hide the mascot, reduce motion, toggle persona injection; shows the active persona source, data path and plugin version.
 - **Personality** — forming tendencies (all marked unformed at the seed), the growth log, and the exact persona text being injected.
@@ -25,7 +25,7 @@ State lives locally at `$DSH_HOME/sweet-fish/state.json`. Nothing leaves this co
 
 ### Notes
 
-- Pure client-side decoration: it only registers `sweetfish-mascot` in `shell.overlay`. It reads no session data, calls no model, and makes no network requests.
+- The mascot is pure client-side decoration (`sweetfish-mascot` in `shell.overlay`); it reads no session data, calls no model, and makes no network requests. Clicking the mascot or the Sweet Fish entry in the left sidebar / Settings opens the local growth panel. The Host half only adds the persona context and the local state API; all data stays on this computer.
 - The standee and avatar are embedded in `client.js` as WebP data URIs, so no external paths are needed.
 - Text follows the UI language (`zh` / `en`); bubble colors follow the `--dsw-alias-*` theme tokens.
 - Position: `right: 14px; bottom: 66px; z-index: 10030`, clear of the dsh-purge launcher at the bottom-right (`bottom: 16px`).
@@ -49,7 +49,7 @@ If `$DSH_HOME/AGENT.md` (usually `~/.dsh/AGENT.md`) exists and is non-empty, Swe
 
 ```bash
 node scripts/build.mjs   # rebuild client.js
-node scripts/check.mjs   # run the self-check (75 checks)
+node scripts/check.mjs   # run the self-check (79 checks)
 ```
 
 ### Contributing
@@ -68,7 +68,7 @@ Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
 
 ### Sweet Fish 面板
 
-在 DSH 里打开 **设置 → Sweet Fish**：
+在 DSH 左侧栏点 **Sweet Fish**，或打开 **设置 → Sweet Fish**：
 
 - **设置**：显示或隐藏桌宠、降低动效、开关人格注入；显示当前人格来源、数据文件与插件版本。
 - **性格**：正在形成的倾向（初始种子全部标为未形成）、成长记录，以及实际被注入的人格原文。
@@ -79,7 +79,7 @@ Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
 
 ### 说明
 
-- 纯前端装饰：只注册 `shell.overlay` 的 `sweetfish-mascot`，不读写会话数据，不调用模型，不联网。
+- 桌宠本身是纯前端装饰（`shell.overlay` 的 `sweetfish-mascot`），不读写会话数据、不调用模型、不联网。点桌宠，或点左侧栏 / 设置里的 Sweet Fish 入口，打开本机成长面板；Host 半端只额外负责人格上下文注入和本地状态 API，数据都在本机。
 - 立绘与头像内嵌在 `client.js` 里（WebP data URI），不依赖外部路径。
 - 文案跟随界面语言（`zh` / `en`），气泡颜色跟随 `--dsw-alias-*` 主题 token。
 - 位置：`right: 14px; bottom: 66px; z-index: 10030`，避开右下角 dsh-purge 的启动按钮（bottom 16px）。
@@ -103,7 +103,7 @@ Q 版设计（v1.1.0 起）：
 
 ```bash
 node scripts/build.mjs   # 重建 client.js
-node scripts/check.mjs   # 跑自检（75 项）
+node scripts/check.mjs   # 跑自检（79 项）
 ```
 
 ### 参与贡献

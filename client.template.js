@@ -220,6 +220,8 @@ window.__ModuleLoader__.load({
 .sf-small{font-size:11.5px;color:var(--dsw-alias-label-secondary,#94a3b8);}
 .sf-row-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center;}
 .sf-error{padding:16px;border-radius:12px;border:1px solid var(--dsw-alias-state-error-primary,rgba(248,113,113,.5));color:var(--dsw-alias-state-error-primary,#f87171);background:var(--dsw-alias-bg-layer-1,#141c2b);white-space:pre-wrap;}
+.sf-page{height:100%;overflow:auto;padding:26px 34px 46px;box-sizing:border-box;}
+.sf-page .sf-root{margin:0 auto;}
 `;
 
     function apiFetch(path, options) {
@@ -728,6 +730,15 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function FishMark(props) {
+      const size = Number(props && props.size) || 16;
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true', style: { display: 'block' } },
+        h('path', { d: 'M12 3C7.3 3 3.7 6.2 3.7 10.2c0 2.3 1.3 4.2 3.3 5.4L4.7 19l4.6-1.7c.9.2 1.8.4 2.7.4 4.7 0 8.3-3.1 8.3-7.2S16.7 3 12 3Z', fill: 'currentColor' }),
+        h('circle', { cx: '8.8', cy: '9.3', r: '1.15', fill: 'var(--dsw-alias-bg-base, #0b1220)' }),
+        h('path', { d: 'M20.1 8.3c1.1-.3 2.1-1 2.9-2.1.3 1.9-.4 3.5-1.9 4.7.9.5 1.7.8 2.7.9-1.4.8-2.9 1-4.4.5', fill: 'currentColor' })
+      );
+    }
+
     class PanelBoundary extends React.Component {
       constructor(props) { super(props); this.state = { error: null }; }
       static getDerivedStateFromError(error) { return { error: error }; }
@@ -754,6 +765,16 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('settings.section', function () {
           return ctx.slots.register({ name: 'settings.section', id: 'sweetfish', order: 48, locale: NS, label: function () { return t('nav_label'); } }, function (props) {
             return h(PanelBoundary, null, h(Dashboard, Object.assign({}, props, { t: t })));
+          });
+        });
+        ctx.slots.inject('main', function () {
+          return ctx.slots.register({ name: 'main', key: 'dsh-sweet-fish', locale: NS }, function () {
+            return h('div', { className: 'sf-page' }, h(PanelBoundary, null, h(Dashboard, { t: t })));
+          });
+        });
+        ctx.slots.inject('sidebar.panellist', function () {
+          return ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-sweet-fish', order: 2, locale: NS, label: function () { return t('nav_label'); } }, function (owner) {
+            return h(FishMark, { size: owner && owner.size });
           });
         });
       }

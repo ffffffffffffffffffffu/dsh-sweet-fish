@@ -187,11 +187,15 @@ if (loaded) {
       check('apply 不抛错', false, e.message);
     }
     check('注册 sweetfish 的 zh/en 字典', Boolean(dicts.sweetfish?.zh && dicts.sweetfish?.en));
-    check('注入 shell.overlay 与 settings.section', slotInjects.includes('shell.overlay') && slotInjects.includes('settings.section'));
+    check('注入 shell.overlay、settings.section、main 与 sidebar.panellist', ['shell.overlay','settings.section','main','sidebar.panellist'].every((name) => slotInjects.includes(name)));
     const mascotReg = registrations.find((r) => r.opt?.id === 'sweetfish-mascot');
     const panelReg = registrations.find((r) => r.opt?.id === 'sweetfish');
+    const mainReg = registrations.find((r) => r.opt?.name === 'main' && r.opt?.key === 'dsh-sweet-fish');
+    const sideReg = registrations.find((r) => r.opt?.name === 'sidebar.panellist' && r.opt?.id === 'dsh-sweet-fish');
     check('注册 sweetfish-mascot（order 60）', mascotReg?.opt?.name === 'shell.overlay' && mascotReg?.opt?.order === 60);
     check('注册 Sweet Fish 设置页（order 48）', panelReg?.opt?.name === 'settings.section' && panelReg?.opt?.order === 48 && typeof panelReg?.opt?.label === 'function');
+    check('注册 Sweet Fish 主面板（main key = dsh-sweet-fish）', Boolean(mainReg) && typeof mainReg.fn === 'function');
+    check('注册 Sweet Fish 左侧栏入口（order 2）', sideReg?.opt?.order === 2 && typeof sideReg?.opt?.label === 'function' && typeof sideReg?.fn === 'function');
     const lines = ['line0', 'line1', 'line2', 'line3', 'line4', 'line5'];
     check('zh/en 各含 6 句台词', lines.every((k) => dicts.sweetfish?.zh?.[k] && dicts.sweetfish?.en?.[k]));
     const panelKeys = ['tab_settings', 'tab_personality', 'tab_emotion', 'tab_memory', 'trait_warmth', 'mood_calm', 'kind_fact', 'mem_save', 'memory_empty_title'];
@@ -219,6 +223,19 @@ if (loaded) {
       } catch (e) {
         check('设置页初始渲染加载态', false, e.message);
       }
+    }
+    if (mainReg) {
+      try {
+        const host = mainReg.fn({});
+        check('左侧栏主面板返回页面容器', Boolean(host) && host.type === 'div' && host.props?.className === 'sf-page');
+      } catch (e) { check('左侧栏主面板返回页面容器', false, e.message); }
+    }
+    if (sideReg) {
+      try {
+        const iconEl = sideReg.fn({ size: 16 });
+        const icon = iconEl.type(iconEl.props);
+        check('左侧栏入口图标可渲染', Boolean(icon) && icon.type === 'svg' && icon.props?.width === 16);
+      } catch (e) { check('左侧栏入口图标可渲染', false, e.message); }
     }
     for (const d of disposers) {
       try { d(); } catch { /* ignore */ }
