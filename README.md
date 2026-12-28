@@ -12,6 +12,17 @@ Sweet Fish is a purely client-side decorative plugin for [DeepSeek Harness](http
 - **Click the "–" button** at the standee's top-right — collapse her into a 56px round avatar to free up space; click the avatar to expand her again. The collapsed state is stored in browser `localStorage` (`sweetfish.mascot.collapsed`).
 - **Disable or uninstall** — turn off `dsh-sweet-fish` on the Plugins page and she disappears.
 
+### Sweet Fish panel
+
+Open **Settings → Sweet Fish** inside DSH:
+
+- **Settings** — show or hide the mascot, reduce motion, toggle persona injection; shows the active persona source, data path and plugin version.
+- **Personality** — forming tendencies (all marked unformed at the seed), the growth log, and the exact persona text being injected.
+- **Emotion** — a current-mood orb with valence / arousal / energy, quick emotion check-ins, and recent emotional weather.
+- **Memory** — a searchable, filterable memory map (SVG graph); add memories with title, content, kind, tags, importance and linked mood; select a node for details, recall it once, or delete it.
+
+State lives locally at `$DSH_HOME/sweet-fish/state.json`. Nothing leaves this computer.
+
 ### Notes
 
 - Pure client-side decoration: it only registers `sweetfish-mascot` in `shell.overlay`. It reads no session data, calls no model, and makes no network requests.
@@ -38,7 +49,7 @@ If `$DSH_HOME/AGENT.md` (usually `~/.dsh/AGENT.md`) exists and is non-empty, Swe
 
 ```bash
 node scripts/build.mjs   # rebuild client.js
-node scripts/check.mjs   # run the self-check (61 checks)
+node scripts/check.mjs   # run the self-check (75 checks)
 ```
 
 ### Contributing
@@ -54,6 +65,17 @@ Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
 - **点立绘**：Sweet Fish 会说一句话（轮流说几句，约 9 秒后自动收起气泡）。
 - **点立绘右上角的「–」**：把立绘收成 56px 的圆头像，给内容让位；点圆头像展开回立绘。收起状态记在浏览器 localStorage（`sweetfish.mascot.collapsed`）。
 - **停用/卸载插件**：Plugins 页里关掉 `dsh-sweet-fish`，立绘就消失。
+
+### Sweet Fish 面板
+
+在 DSH 里打开 **设置 → Sweet Fish**：
+
+- **设置**：显示或隐藏桌宠、降低动效、开关人格注入；显示当前人格来源、数据文件与插件版本。
+- **性格**：正在形成的倾向（初始种子全部标为未形成）、成长记录，以及实际被注入的人格原文。
+- **情绪**：当前情绪球与愉悦度 / 激活度 / 精力，可随手记录此刻心情，并查看最近的「情绪天气」。
+- **记忆**：可搜索、按类型筛选的记忆星图（SVG 关系图）；可新建记忆，填写标题、内容、类型、标签、重要度与关联情绪；点节点看详情，可「想起一次」或删除。
+
+数据只保存在本机 `$DSH_HOME/sweet-fish/state.json`，不会离开这台电脑。
 
 ### 说明
 
@@ -81,7 +103,7 @@ Q 版设计（v1.1.0 起）：
 
 ```bash
 node scripts/build.mjs   # 重建 client.js
-node scripts/check.mjs   # 跑自检（61 项）
+node scripts/check.mjs   # 跑自检（75 项）
 ```
 
 ### 参与贡献
