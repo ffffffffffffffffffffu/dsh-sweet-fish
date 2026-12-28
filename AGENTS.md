@@ -1,0 +1,78 @@
+# AGENTS.md — Sweet Fish Mascot (dsh-sweet-fish)
+
+Working agreement for AI assistants and human contributors taking over this repository.
+
+## What this project is
+
+A purely client-side decorative plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish stays in the bottom-right corner of the app. Clicking the standee cycles through a line of dialogue (the bubble hides itself after about 9 seconds); the "–" button at the top-right collapses her into a 56px round avatar, and clicking the avatar expands her again. The collapsed state lives in browser `localStorage` under `sweetfish.mascot.collapsed`.
+
+- Registers only `sweetfish-mascot` under `shell.overlay`. It reads no session data, calls no model, and makes no network requests.
+- The host half `index.js` is an empty `apply()`; all rendering lives in the browser half `client.js`.
+- The supported DSH range is declared in `package.json` under `engines.dsh` (currently `^0.4.0-rc.1`).
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `index.js` | Host-half entry (no-op) |
+| `client.template.js` | Browser-half source template with two image placeholders |
+| `client.js` | Build output: template plus embedded image data URIs; this is what the plugin loads |
+| `assets/standee.webp`, `assets/avatar.webp` | Standee and avatar artwork |
+| `locale/zh.json`, `locale/en.json` | Plugin-page title and description |
+| `cordis.patch.yml` | Bundle patch: inserts the `sweetfish-mascot` entry |
+| `icon.svg` | Plugin icon |
+| `scripts/build.mjs` | Rebuilds `client.js` from the template and assets |
+| `scripts/check.mjs` | Repository self-check |
+
+## Hard rules (on every change)
+
+1. **Never commit directly to `main`.** Create a branch first: `git switch -c feat/<short-description>` (use `fix/` for fixes, `docs/` for docs). Commit on the branch and merge via Pull Request. Do not `git push` or commit directly to `main`.
+2. **Never commit secrets, passwords, or credentials.** No tokens, passwords, cookies, private keys, `.env`, `.npmrc`, `.netrc`, or certificates; no local paths containing credentials. This plugin is pure client-side decoration and never needs credentials. If a request starts asking for secrets, stop and double-check that we are solving the right problem. Images live only as the WebP files in `assets/` or as embedded data URIs.
+3. **Always run the checks after changes.** After any change (code, assets, copy, manifest), run:
+
+   ```bash
+   node scripts/check.mjs
+   ```
+
+   Only all `[PASS]` means done; fix any `[FAIL]` before committing. Use the same command as the pre-commit check.
+
+## How to make changes
+
+### Behavior or copy
+
+- Edit `client.template.js`, **never edit `client.js` by hand**. After editing the template, run `node scripts/build.mjs` to regenerate `client.js`, and commit both files together.
+- New copy must be added in both Chinese and English: the `zh` / `en` dictionaries in the template, and when relevant the `meta` fields in `locale/*.json`.
+- Keep the module id `dsh-sweet-fish`, the slot `shell.overlay`, the entry id `sweetfish-mascot`, and `order: 60` unchanged unless the task explicitly targets the public interface.
+- Pure client-side decoration only: no session reads, no model calls, no network requests. The template currently `require`s only `react`; do not add runtime dependencies.
+- Animations must respect `prefers-reduced-motion`; prefer `var(--dsw-alias-*)` theme tokens with fallback values for colors.
+
+### Rebuilding `client.js`
+
+`client.js` is `client.template.js` with the `__STANDEE_DATA_URI__` / `__AVATAR_DATA_URI__` placeholders replaced by base64 data URIs (`data:image/webp;base64,...`) of `assets/standee.webp` / `assets/avatar.webp`. Run:
+
+```bash
+node scripts/build.mjs
+```
+
+### What the self-check covers
+
+`node scripts/check.mjs` checks: manifest and exported files, `locale/*.json`, script syntax, `client.js` matching a rebuild from template and assets, secret and sensitive-file scanning, and a browser-half smoke test (module load, dictionary and slot registration, rendered element tree).
+
+### Manual verification (when practical before merge)
+
+1. Load this repository (package `dsh-sweet-fish`) into a DSH Desktop or Web profile via a `link:` dependency.
+2. Refresh the page: the chibi standee appears in the bottom-right corner without covering the dsh-purge launcher.
+3. Click the standee: the speech bubble cycles through lines and hides itself after about 9 seconds.
+4. Click the "–" button: she collapses into a 56px round avatar, stays collapsed after a refresh, and expands when the avatar is clicked.
+5. Disable `dsh-sweet-fish` on the Plugins page: the standee disappears.
+6. Switch the UI to English: bubble text and tooltips use the English copy.
+
+## Commit messages
+
+Keep them short and in English, describing what changed, e.g. `feat: add a click dialogue line`, `fix: collapsed state lost after refresh`.
+
+## Do not
+
+- Flip `private` in `package.json` to `false` or publish to npm (unless explicitly decided otherwise).
+- Depend on absolute local paths at runtime; assets must ship with the repository.
+- Hotlink images to third-party hosts; keep embedding them as data URIs.
