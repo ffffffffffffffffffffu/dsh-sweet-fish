@@ -1,31 +1,77 @@
-# Sweet Fish 桌宠（dsh-sweet-fish）
+# Sweet Fish (dsh-sweet-fish)
 
-DeepSeek Harness（DSH）的纯前端装饰插件：在主界面右下角常驻一条蓝色鲸鱼娘 **Sweet Fish** 的 Q 版立绘。原名「大肥鱼桌宠（dsh-dafeiyu）」，现改名 Sweet Fish。
+Sweet Fish is a purely client-side decorative plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). It keeps a chibi blue whale girl named **Sweet Fish** in the bottom-right corner of the app. Formerly known as Dafeiyu (`dsh-dafeiyu`); now renamed Sweet Fish.
 
-## 怎么用
+**Read this in:** [English](#english) | [中文](#中文)
+
+## English
+
+### Features
+
+- **Click the standee** — Sweet Fish says a line (cycles through several lines; the speech bubble hides itself after about 9 seconds).
+- **Click the "–" button** at the standee's top-right — collapse her into a 56px round avatar to free up space; click the avatar to expand her again. The collapsed state is stored in browser `localStorage` (`sweetfish.mascot.collapsed`).
+- **Disable or uninstall** — turn off `dsh-sweet-fish` on the Plugins page and she disappears.
+
+### Notes
+
+- Pure client-side decoration: it only registers `sweetfish-mascot` in `shell.overlay`. It reads no session data, calls no model, and makes no network requests.
+- The standee and avatar are embedded in `client.js` as WebP data URIs, so no external paths are needed.
+- Text follows the UI language (`zh` / `en`); bubble colors follow the `--dsw-alias-*` theme tokens.
+- Position: `right: 14px; bottom: 66px; z-index: 10030`, clear of the dsh-purge launcher at the bottom-right (`bottom: 16px`).
+
+### Assets
+
+Current version is the chibi (Q-style) design (v1.1.0):
+
+- `assets/standee.webp`, `assets/avatar.webp`: chibi green-screen standee generated with Krea 2 Turbo Q4, then keyed and de-spilled.
+- The original PNGs, transparent cutouts, and 4K versions stay in the author's local output folder and are not distributed with this repository.
+
+### Rebuilding `client.js`
+
+`client.js` is generated from `client.template.js` by replacing `__STANDEE_DATA_URI__` / `__AVATAR_DATA_URI__` with base64 data URIs of `assets/standee.webp` / `assets/avatar.webp`. From the repository root run:
+
+```bash
+node scripts/build.mjs   # rebuild client.js
+node scripts/check.mjs   # run the self-check (47 checks)
+```
+
+### Contributing
+
+See [AGENTS.md](AGENTS.md) for the rules: never commit directly to `main` — open a branch and a pull request; never commit secrets or passwords; always run the checks after changes. Human contributors can follow the same rules.
+
+## 中文
+
+Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的纯前端装饰插件：在主界面右下角常驻一条蓝色鲸鱼娘 **Sweet Fish** 的 Q 版立绘。原名「大肥鱼桌宠（`dsh-dafeiyu`）」，现改名 Sweet Fish。
+
+### 怎么用
 
 - **点立绘**：Sweet Fish 会说一句话（轮流说几句，约 9 秒后自动收起气泡）。
 - **点立绘右上角的「–」**：把立绘收成 56px 的圆头像，给内容让位；点圆头像展开回立绘。收起状态记在浏览器 localStorage（`sweetfish.mascot.collapsed`）。
 - **停用/卸载插件**：Plugins 页里关掉 `dsh-sweet-fish`，立绘就消失。
 
-## 说明
+### 说明
 
 - 纯前端装饰：只注册 `shell.overlay` 的 `sweetfish-mascot`，不读写会话数据，不调用模型，不联网。
 - 立绘与头像内嵌在 `client.js` 里（WebP data URI），不依赖外部路径。
 - 文案跟随界面语言（`zh` / `en`），气泡颜色跟随 `--dsw-alias-*` 主题 token。
 - 位置：`right: 14px; bottom: 66px; z-index: 10030`，避开右下角 dsh-purge 的启动按钮（bottom 16px）。
 
-## 素材
+### 素材
 
 当前为 Q 版（v1.1.0）：
 
 - `assets/standee.webp`、`assets/avatar.webp`：由 Krea 2 Turbo Q4 生成的 Q 版绿幕立绘，绿幕抠图 + 去绿边后得到。
 - 素材的原始 PNG、透明抠图和 4K 版本保留在作者的本地输出目录，不随仓库分发。
 
-## 重新构建 client.js
+### 重新构建 client.js
 
-`client.js` 由 `client.template.js` 注入两张图的 data URI 生成：把 `__STANDEE_DATA_URI__` / `__AVATAR_DATA_URI__` 替换为 `assets/standee.webp` / `assets/avatar.webp` 的 base64 data URI。在仓库根目录运行 `node scripts/build.mjs` 即可重建；改完运行 `node scripts/check.mjs` 自检。
+`client.js` 由 `client.template.js` 注入两张图的 data URI 生成：把 `__STANDEE_DATA_URI__` / `__AVATAR_DATA_URI__` 替换为 `assets/standee.webp` / `assets/avatar.webp` 的 base64 data URI。在仓库根目录运行：
 
-## 工作约定
+```bash
+node scripts/build.mjs   # 重建 client.js
+node scripts/check.mjs   # 跑自检（47 项）
+```
 
-仓库根目录的 [AGENTS.md](AGENTS.md) 写了协作规则：不直接改 `main`、不提交密钥和密码、改完必须跑检查。
+### 参与贡献
+
+仓库根目录的 [AGENTS.md](AGENTS.md) 写了协作规则：不直接改 `main`（先开分支、提 PR）；不提交密钥和密码；改完必须跑检查。人类贡献者也照这份规矩来。
