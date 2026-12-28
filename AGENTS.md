@@ -7,17 +7,19 @@ Working agreement for AI assistants and human contributors taking over this repo
 A purely client-side decorative plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish stays in the bottom-right corner of the app. Clicking the standee cycles through a line of dialogue (the bubble hides itself after about 9 seconds); the "–" button at the top-right collapses her into a 56px round avatar, and clicking the avatar expands her again. The collapsed state lives in browser `localStorage` under `sweetfish.mascot.collapsed`.
 
 - Registers only `sweetfish-mascot` under `shell.overlay`. It reads no session data, calls no model, and makes no network requests.
-- The host half `index.js` is an empty `apply()`; all rendering lives in the browser half `client.js`.
+- The host half `index.js` injects the active persona into DSH via `systemPrompt.context`; all mascot rendering lives in the browser half `client.js`.
 - The supported DSH range is declared in `package.json` under `engines.dsh` (currently `^0.4.0-rc.1`).
+- The package also bundles its zero-start initial persona at `persona/AGENT.md`. The host half injects it into every DSH conversation through `systemPrompt.context` (`sweet-fish:persona`, order 260), so no separate `dsh-agent-md` install is required. If a non-empty `$DSH_HOME/AGENT.md` exists, that living file is injected instead; otherwise the bundled seed is used. Sweet Fish never writes or overwrites either file. Only the basics are fixed (call the user 「主人」, be honest, never fabricate memories or feelings); personality grows from real conversation. It contains no old persona, backstory or memories.
 
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
-| `index.js` | Host-half entry (no-op) |
+| `index.js` | Host-half entry: injects the active persona into `systemPrompt.context` (living `$DSH_HOME/AGENT.md` or bundled seed) |
 | `client.template.js` | Browser-half source template with two image placeholders |
 | `client.js` | Build output: template plus embedded image data URIs; this is what the plugin loads |
 | `assets/standee.webp`, `assets/avatar.webp` | Standee and avatar artwork |
+| `persona/AGENT.md` | Bundled zero-start initial persona (Chinese); injected automatically as the fallback seed when no living `$DSH_HOME/AGENT.md` is present |
 | `locale/zh.json`, `locale/en.json` | Plugin-page title and description |
 | `cordis.patch.yml` | Bundle patch: inserts the `sweetfish-mascot` entry |
 | `icon.svg` | Plugin icon |
@@ -76,3 +78,6 @@ Keep them short and in English, describing what changed, e.g. `feat: add a click
 - Flip `private` in `package.json` to `false` or publish to npm (unless explicitly decided otherwise).
 - Depend on absolute local paths at runtime; assets must ship with the repository.
 - Hotlink images to third-party hosts; keep embedding them as data URIs.
+- Overwrite a user's `$DSH_HOME/AGENT.md` automatically; the living file is read-only input and the bundled seed is the fallback.
+- Load another persona injector alongside Sweet Fish; it would inject the persona twice. Disable the other injector.
+- Put inherited persona traits, backstory or invented memories into `persona/AGENT.md`; it is meant to start empty and grow from real conversation.

@@ -1,8 +1,8 @@
 {
   "name": "dsh-sweet-fish",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "Sweet Fish: a chibi blue whale girl desktop mascot for DeepSeek Harness. She stays in the bottom-right corner and says a line when clicked.",
+  "description": "Sweet Fish: a chibi blue whale girl desktop mascot for DeepSeek Harness, with a bundled zero-start persona that grows through conversation.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -16,7 +16,8 @@
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./persona": "./persona/AGENT.md"
   },
   "files": [
     "index.js",
@@ -25,7 +26,10 @@
     "locale",
     "assets",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "persona",
+    "scripts",
+    "client.template.js"
   ],
   "icon": "./icon.svg",
   "dsh": {

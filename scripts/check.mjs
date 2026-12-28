@@ -2,11 +2,11 @@
 /**
  * Sweet Fish 桌宠 · 仓库自检
  * 用法：node scripts/check.mjs
- * 覆盖：清单与导出、本地化 JSON、语法、client.js 与模板/素材一致性、密钥与敏感文件扫描、客户端半端冒烟。
+ * 覆盖：清单与导出、本地化 JSON、语法、client.js 与模板/素材一致性、密钥与敏感文件扫描、Host 人格注入与 Client 半端冒烟。
  */
 import { readFileSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
 
@@ -54,7 +54,7 @@ if (pkg) {
   check('客户端平台声明为 web', pkg.dsh?.client?.platform === 'web');
 }
 
-console.log('[2/6] 本地化资源');
+console.log('[2/6] 本地化资源与内置人格');
 for (const lang of ['zh', 'en']) {
   try {
     const j = JSON.parse(readText(`locale/${lang}.json`));
@@ -64,6 +64,12 @@ for (const lang of ['zh', 'en']) {
     check(`locale/${lang}.json 可解析`, false, e.message);
   }
 }
+
+const persona = existsSync(path.join(root, 'persona/AGENT.md')) ? readText('persona/AGENT.md') : '';
+check('persona/AGENT.md 存在且非空', persona.trim().length > 100);
+check('内置人格称呼对方为「主人」', persona.includes('称呼对方「主人」'));
+check('内置人格没有继承旧设定', !['大肥鱼', '赵颖', '陆婷', '壳、刺、沉'].some((word) => persona.includes(word)));
+check('内置人格声明不编造记忆与经历', persona.includes('不编造记忆、感受和经历'));
 
 console.log('[3/6] 脚本语法');
 for (const rel of ['index.js', 'client.template.js', 'client.js', 'scripts/build.mjs', 'scripts/check.mjs']) {
@@ -125,7 +131,7 @@ for (const rel of allFiles) {
 }
 check('全部文本文件密钥扫描干净', hits === 0, `发现 ${hits} 处可疑内容`);
 
-console.log('[6/6] 客户端半端冒烟');
+console.log('[6/6] 插件冒烟（Host + Client）');
 let loaded = null;
 const sandbox = { window: { __ModuleLoader__: { load(m) { loaded = m; } } } };
 vm.createContext(sandbox);
@@ -199,6 +205,21 @@ if (loaded) {
       try { d(); } catch { /* ignore */ }
     }
   }
+}
+
+// ---- Host half: persona injection ----
+let host = null;
+try { host = await import(pathToFileURL(path.join(root, 'index.js')).href + '?check=' + Date.now()); check('Host 入口可导入', Boolean(host && typeof host.apply === 'function')); } catch (e) { check('Host 入口可导入', false, e.message); }
+if (host) {
+  check('Host 声明注入 systemPrompt', Array.isArray(host.inject) && host.inject.includes('systemPrompt'));
+  let personaReg = null;
+  const hostCtx = { effect(fn) { fn(); }, systemPrompt: { context(opts) { personaReg = opts; return () => {}; } } };
+  try { host.apply(hostCtx); check('Host 注册 sweet-fish:persona（order 260）', personaReg?.name === 'sweet-fish:persona' && personaReg?.order === 260 && typeof personaReg?.text === 'function'); } catch (e) { check('Host 注册 sweet-fish:persona（order 260）', false, e.message); }
+  const missingHome = path.join(root, '.check-missing-dsh-home');
+  const fallback = host.buildPersonaContext(missingHome);
+  check('全局人格缺失时回退到包内种子', fallback.includes('## 人格设定（Sweet Fish）') && fallback.includes('# 初始的你'));
+  check('注入人格称呼对方为「主人」', fallback.includes('称呼对方「主人」'));
+  check('注入人格声明不编造记忆与经历', fallback.includes('不编造记忆、感受和经历'));
 }
 
 console.log('');

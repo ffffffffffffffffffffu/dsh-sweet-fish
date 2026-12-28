@@ -21,10 +21,16 @@ Sweet Fish is a purely client-side decorative plugin for [DeepSeek Harness](http
 
 ### Assets
 
-Current version is the chibi (Q-style) design (v1.1.0):
+The chibi (Q-style) design (introduced in v1.1.0):
 
 - `assets/standee.webp`, `assets/avatar.webp`: chibi green-screen standee generated with Krea 2 Turbo Q4, then keyed and de-spilled.
 - The original PNGs, transparent cutouts, and 4K versions stay in the author's local output folder and are not distributed with this repository.
+
+### Bundled persona
+
+`persona/AGENT.md` is the zero-start persona shipped in Sweet Fish. The plugin's Host half injects it into every DSH conversation through `systemPrompt.context` (`sweet-fish:persona`, order 260), so the persona and the mascot ship as one plugin — no separate `dsh-agent-md` install is required. It fixes only a few basics (address the user as 「主人」, be honest, do not fabricate memories or feelings); personality, habits, preferences and boundaries are meant to grow from real conversations. It contains no inherited persona, backstory or memories.
+
+If `$DSH_HOME/AGENT.md` (usually `~/.dsh/AGENT.md`) exists and is non-empty, Sweet Fish injects that living file instead of the bundled seed, so editing it changes the persona from the next assembly. Sweet Fish never writes or overwrites either file. If another persona injector such as `dsh-agent-md` is installed, turn its injection off to avoid injecting a persona twice.
 
 ### Rebuilding `client.js`
 
@@ -32,7 +38,7 @@ Current version is the chibi (Q-style) design (v1.1.0):
 
 ```bash
 node scripts/build.mjs   # rebuild client.js
-node scripts/check.mjs   # run the self-check (47 checks)
+node scripts/check.mjs   # run the self-check (61 checks)
 ```
 
 ### Contributing
@@ -58,10 +64,16 @@ Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
 
 ### 素材
 
-当前为 Q 版（v1.1.0）：
+Q 版设计（v1.1.0 起）：
 
 - `assets/standee.webp`、`assets/avatar.webp`：由 Krea 2 Turbo Q4 生成的 Q 版绿幕立绘，绿幕抠图 + 去绿边后得到。
 - 素材的原始 PNG、透明抠图和 4K 版本保留在作者的本地输出目录，不随仓库分发。
+
+### 自带人格
+
+`persona/AGENT.md` 是 Sweet Fish 随插件打包的从零开始的初始人格。插件的 Host 半端会通过 `systemPrompt.context`（`sweet-fish:persona`，order 260）自动把它注入每一次 DSH 对话——人格和桌宠就在同一个插件里，不需要另装 `dsh-agent-md`。它只固定最基本的几件事（称呼对方「主人」、诚实、不编造记忆和感受）；性格、习惯、喜好和边界，要从真实对话里慢慢长。里面没有旧人格、旧自传或旧回忆。
+
+如果 `$DSH_HOME/AGENT.md`（通常是 `~/.dsh/AGENT.md`）存在且非空，Sweet Fish 会注入这份“活着的人格”而不是包内种子，所以改它会在下一次装配时生效。Sweet Fish 不会自动写入或覆盖这两个文件。若同时还装了 `dsh-agent-md` 这类会注入人格的插件，记得关掉它自己的注入，免得人格被注入两遍。
 
 ### 重新构建 client.js
 
@@ -69,7 +81,7 @@ Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
 
 ```bash
 node scripts/build.mjs   # 重建 client.js
-node scripts/check.mjs   # 跑自检（47 项）
+node scripts/check.mjs   # 跑自检（61 项）
 ```
 
 ### 参与贡献
