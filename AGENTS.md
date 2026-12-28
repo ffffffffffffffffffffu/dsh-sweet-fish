@@ -9,18 +9,20 @@ A plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish st
 - Registers `sweetfish-mascot` under `shell.overlay`, a `sweetfish` page under `settings.section`, a `dsh-sweet-fish` main panel, and a `dsh-sweet-fish` row under `sidebar.panellist`. The mascot reads no session data, calls no model, and makes no network requests.
 - The host half `index.js` injects the active persona into DSH via `systemPrompt.context`, and serves the local state API at `/api/sweet-fish/*`. All rendering (mascot + panel) lives in the browser half `client.js`.
 - The supported DSH range is declared in `package.json` under `engines.dsh` (currently `^0.4.0-rc.1`).
-- The package also bundles its zero-start initial persona at `persona/AGENT.md`. The host half injects it into every DSH conversation through `systemPrompt.context` (`sweet-fish:persona`, order 260), so no separate `dsh-agent-md` install is required. If a non-empty `$DSH_HOME/AGENT.md` exists, that living file is injected instead; otherwise the bundled seed is used. Sweet Fish never writes or overwrites either file. Only the basics are fixed (call the user 「主人」, be honest, never fabricate memories or feelings); personality grows from real conversation. It contains no old persona, backstory or memories.
+- Every user gets their own Sweet Fish. The package ships only the zero-start seed `persona/brain.md`. On first run, if `$DSH_HOME/brain.md` (usually `~/.dsh/brain.md`) is missing or empty, the host half copies the bundled seed there once; from then on that living personal brain is injected through `systemPrompt.context` (`sweet-fish:persona`, order 260). Never overwrite a non-empty personal brain. Only the basics are fixed (call the user 「主人」, be honest, never fabricate memories or feelings); personality grows from real conversation. The bundled seed contains no old persona, backstory or memories.
+- **A personal `brain.md` is private and must never be uploaded.** Never commit, push, upload, attach, or paste the contents of a user's `~/.dsh/brain.md` (or any personal copy) into the repository, issues, pull requests, docs, logs, screenshots, or chat output. Only the bundled seed `persona/brain.md` belongs in git. The root `.gitignore` ignores `brain.md` outside `persona/brain.md` as a safety net.
 
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
-| `index.js` | Host-half entry: injects the active persona into `systemPrompt.context` (living `$DSH_HOME/AGENT.md` or bundled seed) |
+| `index.js` | Host-half entry: seeds a missing personal `brain.md`, injects the active brain into `systemPrompt.context` (living `$DSH_HOME/brain.md` or bundled seed), and serves the state API |
 | `client.template.js` | Browser-half source template (mascot + left-sidebar entry + main panel + settings page) with two image placeholders |
 | `client.js` | Build output: template plus embedded image data URIs; this is what the plugin loads |
 | `index.js` (host) | Also owns local state under `$DSH_HOME/sweet-fish/state.json` and the `/api/sweet-fish` API (settings, emotion check-in, memories) |
 | `assets/standee.webp`, `assets/avatar.webp` | Standee and avatar artwork |
-| `persona/AGENT.md` | Bundled zero-start initial persona (Chinese); injected automatically as the fallback seed when no living `$DSH_HOME/AGENT.md` is present |
+| `persona/brain.md` | Bundled zero-start seed (Chinese), the only brain file that may be committed or shipped; copied once to a missing/empty `$DSH_HOME/brain.md` so every user grows their own |
+| `.gitignore` | Keeps personal `brain.md` files out of git; only `persona/brain.md` is allowed |
 | `locale/zh.json`, `locale/en.json` | Plugin-page title and description |
 | `cordis.patch.yml` | Bundle patch: inserts the `sweetfish-mascot` entry |
 | `icon.svg` | Plugin icon |
@@ -70,6 +72,7 @@ node scripts/build.mjs
 5. Disable `dsh-sweet-fish` on the Plugins page: the standee disappears.
 6. Switch the UI to English: bubble text and tooltips use the English copy.
 7. Click **Sweet Fish** in the left sidebar (or open **Settings → Sweet Fish**): check the Settings / Personality / Emotion / Memory tabs. Toggle a setting, record a mood, add a memory with tags, select its graph node, recall it once, then delete it.
+8. On a fresh profile with no personal brain, loading the plugin creates `$DSH_HOME/brain.md` from the bundled seed; an existing non-empty personal `brain.md` is left untouched.
 
 ## Commit messages
 
@@ -80,6 +83,7 @@ Keep them short and in English, describing what changed, e.g. `feat: add a click
 - Flip `private` in `package.json` to `false` or publish to npm (unless explicitly decided otherwise).
 - Depend on absolute local paths at runtime; assets must ship with the repository.
 - Hotlink images to third-party hosts; keep embedding them as data URIs.
-- Overwrite a user's `$DSH_HOME/AGENT.md` automatically; the living file is read-only input and the bundled seed is the fallback.
+- Overwrite a non-empty user's `$DSH_HOME/brain.md`; the seed is copied only when the personal file is missing or empty.
+- Commit, upload, or publish any personal `brain.md`. Only the bundled seed `persona/brain.md` is tracked and distributed.
 - Load another persona injector alongside Sweet Fish; it would inject the persona twice. Disable the other injector.
-- Put inherited persona traits, backstory or invented memories into `persona/AGENT.md`; it is meant to start empty and grow from real conversation.
+- Put inherited persona traits, backstory or invented memories into `persona/brain.md`; it is meant to start empty and grow from real conversation.

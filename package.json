@@ -1,8 +1,8 @@
 {
   "name": "dsh-sweet-fish",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "private": true,
-  "description": "Sweet Fish: a chibi blue whale girl desktop mascot for DeepSeek Harness, with a zero-start persona, local emotions, memories and an in-DSH growth panel.",
+  "description": "Sweet Fish: a chibi blue whale girl desktop mascot for DeepSeek Harness, with a personal zero-start brain.md, local emotions, memories and a growth panel.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -17,7 +17,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json",
-    "./persona": "./persona/AGENT.md"
+    "./persona": "./persona/brain.md"
   },
   "files": [
     "index.js",

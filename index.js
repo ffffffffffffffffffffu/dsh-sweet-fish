@@ -2,7 +2,7 @@
  * Host half of the Sweet Fish bundle.
  *
  * 1. Persona injection: contributes the bundled zero-start persona to DSH's
- *    system prompt. A non-empty $DSH_HOME/AGENT.md overrides the bundled seed.
+ *    system prompt. A non-empty $DSH_HOME/brain.md overrides the bundled seed.
  * 2. Local state + HTTP API for the Sweet Fish panel: settings, personality,
  *    emotion check-ins and memories, stored as JSON under $DSH_HOME/sweet-fish/.
  *
@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 
 export const inject = ['systemPrompt', 'webServer'];
 
-const BUNDLED_PERSONA = fileURLToPath(new URL('./persona/AGENT.md', import.meta.url));
+const BUNDLED_PERSONA = fileURLToPath(new URL('./persona/brain.md', import.meta.url));
 const PACKAGE_INFO = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const API_PREFIX = '/api/sweet-fish';
 
@@ -58,10 +58,30 @@ function readPersonaFile(file) {
   }
 }
 
-/** Resolve the living persona path: $DSH_HOME/AGENT.md if non-empty, else the bundled seed. */
+/**
+ * Give every user their own personal brain.md.
+ * On first run (missing or empty) copy the bundled seed to $DSH_HOME/brain.md.
+ * Never overwrite a non-empty living brain, and never copy it back into a repo.
+ */
+export function ensurePersonalBrain(dshHome) {
+  const home = resolveDshHome(dshHome);
+  const living = path.join(home, 'brain.md');
+  if (readPersonaFile(living) !== '') return living;
+  try {
+    const seedRaw = readFileSync(BUNDLED_PERSONA, 'utf8');
+    if (normalizePersona(seedRaw) === '') return BUNDLED_PERSONA;
+    mkdirSync(home, { recursive: true });
+    writeFileSync(living, seedRaw, 'utf8');
+    return living;
+  } catch {
+    return BUNDLED_PERSONA;
+  }
+}
+
+/** Resolve the living persona path: $DSH_HOME/brain.md if non-empty, else the bundled seed. */
 export function activePersonaPath(dshHome) {
   const home = resolveDshHome(dshHome);
-  const living = path.join(home, 'AGENT.md');
+  const living = path.join(home, 'brain.md');
   return readPersonaFile(living) !== '' ? living : BUNDLED_PERSONA;
 }
 
@@ -69,7 +89,7 @@ export function activePersonaPath(dshHome) {
 export function buildPersonaContext(dshHome) {
   const active = activePersonaPath(dshHome);
   const body = readPersonaFile(active) || readPersonaFile(BUNDLED_PERSONA);
-  if (body === '') throw new Error('dsh-sweet-fish: bundled persona/AGENT.md is missing or empty');
+  if (body === '') throw new Error('dsh-sweet-fish: bundled persona/brain.md is missing or empty');
   return [
     '## 人格设定（Sweet Fish）',
     '以下是 Sweet Fish 插件自带的、从零开始的初始人格；它是「你是谁、怎么说话、怎么做事」的起点，请照此和人相处，并在真实对话里慢慢成长：',
@@ -82,7 +102,7 @@ export function buildPersonaContext(dshHome) {
 
 function personaInfo(dshHome) {
   const home = resolveDshHome(dshHome);
-  const living = path.join(home, 'AGENT.md');
+  const living = path.join(home, 'brain.md');
   const livingText = readPersonaFile(living);
   const source = livingText !== '' ? 'living' : 'bundled';
   return {
@@ -386,6 +406,7 @@ async function handleApi(req, res, dshHome, ctx) {
 /* --------------------------------------------------------------------- apply */
 
 export function apply(ctx) {
+  try { ensurePersonalBrain(); } catch { /* fall back to bundled seed */ }
   ctx.effect(() => {
     try {
       return ctx.systemPrompt.context({
