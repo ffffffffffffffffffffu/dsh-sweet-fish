@@ -19,12 +19,13 @@ window.__ModuleLoader__.load({
       nav_label: 'Sweet Fish', brand_sub: '桌宠 · 性格 · 情绪 · 记忆',
       tab_settings: '设置', tab_personality: '性格', tab_emotion: '情绪', tab_memory: '记忆',
       loading: '正在读取本地数据…', load_error: '读取本地数据失败', retry: '重试', action_failed: '操作没成功，再试一次。',
-      settings_hero_title: '把她放在身边', settings_hero_desc: '所有数据只保存在这台电脑上。这里的每个开关都立刻生效。',
+      settings_hero_title: '把她放在身边', settings_hero_desc: '状态保存在本机；人格与对话上下文会发送给你选择的模型服务商。这里的每个开关都立刻生效。',
       set_show_mascot: '显示桌宠', set_show_mascot_hint: '在界面右下角显示 Sweet Fish 的立绘。',
       set_reduce_motion: '降低动效', set_reduce_motion_hint: '关闭立绘的呼吸浮动动画。',
       set_inject_persona: '注入人格', set_inject_persona_hint: '对话时把当前人格注入系统上下文。关闭后不注入，但人格文件不会被改。',
       settings_saved: '设置已保存，下一回合生效。',
-      persona_source: '当前人格来源', source_living: '本机 brain.md（正在长大）', source_bundled: '包内初始种子', data_file: '数据文件', version_label: '插件版本',
+      persona_source: '当前人格来源', source_living: '本机 brain.md（正在长大）', source_bundled: '包内初始种子', data_file: '数据文件', version_label: '插件版本', engine_label: '规则引擎',
+      proposal_title: '待确认的 brain.md 成长建议', proposal_desc: '这是鱼想写进自己 brain.md 的内容。只有你点确认后才会追加进去；不确认不会改文件。', proposal_reason: '提议原因', proposal_approve: '确认写入 brain.md', proposal_discard: '丢弃', proposal_saved: '已写入你的 brain.md。', proposal_discarded: '已丢弃这条建议。',
       personality_title: '性格还在长', personality_desc: '从零开始，没有写死的性格。下面记录的是真正被相处塑造出的倾向；还没形成时会显示为未形成。',
       stage_seed: '初始 · 空白', stage_forming: '正在形成', stage_grown: '已长出轮廓',
       traits_title: '性格倾向', confidence: '确信度', not_formed: '尚未形成',
@@ -57,12 +58,13 @@ window.__ModuleLoader__.load({
       nav_label: 'Sweet Fish', brand_sub: 'Mascot · Personality · Emotion · Memory',
       tab_settings: 'Settings', tab_personality: 'Personality', tab_emotion: 'Emotion', tab_memory: 'Memory',
       loading: 'Reading local data...', load_error: 'Could not read local data', retry: 'Retry', action_failed: 'That did not work. Please try again.',
-      settings_hero_title: 'Keep her close', settings_hero_desc: 'Everything stays on this computer. Each switch applies right away.',
+      settings_hero_title: 'Keep her close', settings_hero_desc: 'State stays on this computer; persona and conversation context are sent to your selected model provider. Each switch applies right away.',
       set_show_mascot: 'Show mascot', set_show_mascot_hint: 'Show Sweet Fish in the bottom-right corner of the app.',
       set_reduce_motion: 'Reduce motion', set_reduce_motion_hint: 'Turn off the gentle floating animation of the standee.',
       set_inject_persona: 'Inject persona', set_inject_persona_hint: 'Inject the active persona into conversations. Turning this off leaves the persona files untouched.',
       settings_saved: 'Settings saved; they apply from the next assembly.',
-      persona_source: 'Active persona source', source_living: 'Local brain.md (living)', source_bundled: 'Bundled seed', data_file: 'Data file', version_label: 'Plugin version',
+      persona_source: 'Active persona source', source_living: 'Local brain.md (living)', source_bundled: 'Bundled seed', data_file: 'Data file', version_label: 'Plugin version', engine_label: 'Rules engine',
+      proposal_title: 'Pending brain.md growth proposal', proposal_desc: 'This is what Sweet Fish wants to add to her own brain.md. Nothing is written until you confirm; discarding leaves the file untouched.', proposal_reason: 'Reason', proposal_approve: 'Confirm & append to brain.md', proposal_discard: 'Discard', proposal_saved: 'Appended to your brain.md.', proposal_discarded: 'Proposal discarded.',
       personality_title: 'Personality is still growing', personality_desc: 'Starting from zero, nothing is hard-coded. Here are the tendencies actually shaped by time together; unformed ones stay blank.',
       stage_seed: 'Seed · blank', stage_forming: 'Forming', stage_grown: 'Taking shape',
       traits_title: 'Tendencies', confidence: 'confidence', not_formed: 'not formed yet',
@@ -92,25 +94,41 @@ window.__ModuleLoader__.load({
     const STANDEE = '__STANDEE_DATA_URI__';
     const AVATAR = '__AVATAR_DATA_URI__';
     const DEFAULT_SETTINGS = { showMascot: true, reduceMotion: false, injectPersona: true };
-    const MOODS = [
-      { id: 'calm', key: 'mood_calm', color: '#7dd3fc' },
-      { id: 'joy', key: 'mood_joy', color: '#fbbf24' },
-      { id: 'trust', key: 'mood_trust', color: '#4ade80' },
-      { id: 'anticipation', key: 'mood_anticipation', color: '#fb923c' },
-      { id: 'sadness', key: 'mood_sadness', color: '#818cf8' },
-      { id: 'fear', key: 'mood_fear', color: '#a78bfa' },
-      { id: 'anger', key: 'mood_anger', color: '#fb7185' },
-      { id: 'tenderness', key: 'mood_tenderness', color: '#f9a8d4' }
-    ];
-    const KINDS = [
-      { id: 'fact', key: 'kind_fact', color: '#60a5fa' },
-      { id: 'event', key: 'kind_event', color: '#c084fc' },
-      { id: 'preference', key: 'kind_preference', color: '#2dd4bf' },
-      { id: 'thought', key: 'kind_thought', color: '#fbbf24' },
-      { id: 'moment', key: 'kind_moment', color: '#fb7185' }
-    ];
-    function moodById(id) { return MOODS.find(function (m) { return m.id === id; }) || MOODS[0]; }
-    function kindById(id) { return KINDS.find(function (k) { return k.id === id; }) || KINDS[0]; }
+    // UI styling only. The actual IDs/order come from the Rust rules via meta.rules.
+    const MOOD_STYLES = {
+      calm: { key: 'mood_calm', color: '#7dd3fc' },
+      joy: { key: 'mood_joy', color: '#fbbf24' },
+      trust: { key: 'mood_trust', color: '#4ade80' },
+      anticipation: { key: 'mood_anticipation', color: '#fb923c' },
+      sadness: { key: 'mood_sadness', color: '#818cf8' },
+      fear: { key: 'mood_fear', color: '#a78bfa' },
+      anger: { key: 'mood_anger', color: '#fb7185' },
+      tenderness: { key: 'mood_tenderness', color: '#f9a8d4' }
+    };
+    const KIND_STYLES = {
+      fact: { key: 'kind_fact', color: '#60a5fa' },
+      event: { key: 'kind_event', color: '#c084fc' },
+      preference: { key: 'kind_preference', color: '#2dd4bf' },
+      thought: { key: 'kind_thought', color: '#fbbf24' },
+      moment: { key: 'kind_moment', color: '#fb7185' }
+    };
+    const FALLBACK_MOOD_COLORS = ['#7dd3fc', '#4ade80', '#fbbf24', '#fb923c', '#818cf8', '#a78bfa', '#fb7185', '#f9a8d4'];
+    const FALLBACK_KIND_COLORS = ['#60a5fa', '#c084fc', '#2dd4bf', '#fbbf24', '#fb7185'];
+    function listFromRules(ids, styles, prefix, fallbackColors) {
+      return ids.map(function (id, index) {
+        const style = styles[id];
+        return { id: id, key: style ? style.key : prefix + id, color: style ? style.color : fallbackColors[index % fallbackColors.length] };
+      });
+    }
+    let MOODS = listFromRules(Object.keys(MOOD_STYLES), MOOD_STYLES, 'mood_', FALLBACK_MOOD_COLORS);
+    let KINDS = listFromRules(Object.keys(KIND_STYLES), KIND_STYLES, 'kind_', FALLBACK_KIND_COLORS);
+    function applyRuleLists(meta) {
+      const rules = meta && meta.rules;
+      if (rules && Array.isArray(rules.moods) && rules.moods.length) MOODS = listFromRules(rules.moods, MOOD_STYLES, 'mood_', FALLBACK_MOOD_COLORS);
+      if (rules && Array.isArray(rules.memoryKinds) && rules.memoryKinds.length) KINDS = listFromRules(rules.memoryKinds, KIND_STYLES, 'kind_', FALLBACK_KIND_COLORS);
+    }
+    function moodById(id) { return MOODS.find(function (m) { return m.id === id; }) || { id: id, key: 'mood_' + id, color: FALLBACK_MOOD_COLORS[0] }; }
+    function kindById(id) { return KINDS.find(function (k) { return k.id === id; }) || { id: id, key: 'kind_' + id, color: FALLBACK_KIND_COLORS[0] }; }
 
     const CSS = [
       '@keyframes sweetfish-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}',
@@ -385,6 +403,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sf-info' },
             h('div', { className: 'sf-info-row' }, h('span', { className: 'sf-info-label' }, t('persona_source')), h('span', { className: 'sf-info-value' }, meta.personaSource === 'living' ? t('source_living') : t('source_bundled'))),
             h('div', { className: 'sf-info-row' }, h('span', { className: 'sf-info-label' }, t('version_label')), h('span', { className: 'sf-info-value' }, 'v' + meta.version)),
+            h('div', { className: 'sf-info-row' }, h('span', { className: 'sf-info-label' }, t('engine_label')), h('span', { className: 'sf-info-value' }, (meta.engine && meta.engine.name ? meta.engine.name : 'sweetfish-engine') + ' v' + (meta.engine && meta.engine.version ? meta.engine.version : '?') + ' · ' + (meta.engine && meta.engine.runtime ? meta.engine.runtime : 'wasm') + ' · ruleset ' + (meta.engine && meta.engine.ruleset != null ? meta.engine.ruleset : '?'))),
             h('div', { className: 'sf-info-row' }, h('span', { className: 'sf-info-label' }, t('data_file')), h('span', { className: 'sf-info-value' }, meta.dataPath))
           ),
           h('div', { style: { marginTop: 12 } }, h('div', { className: 'sf-info-row' }, h('span', { className: 'sf-info-label' }, t('persona_text_title')), h('span', { className: 'sf-info-value' }, meta.personaPath)))
@@ -430,11 +449,23 @@ window.__ModuleLoader__.load({
                 }))
           )
         ),
-        h('div', { className: 'sf-card' },
-          h('h3', { className: 'sf-card-title' }, t('persona_text_title')),
-          h('p', { className: 'sf-card-desc' }, t('persona_text_note')),
-          h('div', { style: { marginBottom: 8 } }, h('span', { className: 'sf-badge' }, meta.personaSource === 'living' ? t('source_living') : t('source_bundled'))),
-          h('pre', { className: 'sf-pre' }, meta.personaText || '')
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 } },
+          meta.brainProposal ? h('div', { className: 'sf-card' },
+            h('h3', { className: 'sf-card-title' }, t('proposal_title')),
+            h('p', { className: 'sf-card-desc' }, t('proposal_desc')),
+            meta.brainProposal.reason ? h('div', { className: 'sf-small', style: { marginBottom: 6 } }, t('proposal_reason') + ': ' + meta.brainProposal.reason) : null,
+            h('pre', { className: 'sf-pre' }, meta.brainProposal.text || ''),
+            h('div', { className: 'sf-form-actions', style: { marginTop: 10 } },
+              h('button', { type: 'button', className: 'sf-btn sf-btn-primary', disabled: Boolean(props.busy), onClick: props.onApproveProposal }, t('proposal_approve')),
+              h('button', { type: 'button', className: 'sf-btn sf-btn-ghost', disabled: Boolean(props.busy), onClick: props.onDiscardProposal }, t('proposal_discard'))
+            )
+          ) : null,
+          h('div', { className: 'sf-card' },
+            h('h3', { className: 'sf-card-title' }, t('persona_text_title')),
+            h('p', { className: 'sf-card-desc' }, t('persona_text_note')),
+            h('div', { style: { marginBottom: 8 } }, h('span', { className: 'sf-badge' }, meta.personaSource === 'living' ? t('source_living') : t('source_bundled'))),
+            h('pre', { className: 'sf-pre' }, meta.personaText || '')
+          )
         )
       );
     }
@@ -646,7 +677,7 @@ window.__ModuleLoader__.load({
 
       const load = React.useCallback(function () {
         setLoading(true); setLoadError('');
-        apiFetch('/state').then(function (payload) { setData(payload); setLoading(false); }).catch(function (e) { setLoadError(String(e && e.message || e)); setLoading(false); });
+        apiFetch('/state').then(function (payload) { applyRuleLists(payload && payload.meta); setData(payload); setLoading(false); }).catch(function (e) { setLoadError(String(e && e.message || e)); setLoading(false); });
       }, []);
       React.useEffect(function () { load(); }, [load]);
       React.useEffect(function () {
@@ -663,6 +694,7 @@ window.__ModuleLoader__.load({
         if (busy) return Promise.resolve(null);
         setBusy(path); setFlash(null);
         return postJson(path, body).then(function (payload) {
+          applyRuleLists(payload && payload.meta);
           setData(payload); setBusy('');
           if (okKey) setFlashOk(t(okKey));
           if (path === '/settings') notifyChanged();
@@ -675,6 +707,8 @@ window.__ModuleLoader__.load({
         post('/settings', body, 'settings_saved');
       };
       const onCheckin = function () { post('/emotion/checkin', { mood: mood, energy: energy / 100 }, 'checkin_saved'); };
+      const onApproveProposal = function () { post('/brain/proposal/approve', {}, 'proposal_saved'); };
+      const onDiscardProposal = function () { post('/brain/proposal/discard', {}, 'proposal_discarded'); };
       const onSubmitMemory = function (ev) {
         ev.preventDefault();
         if (!form.content.trim() || busy) return;
@@ -700,7 +734,7 @@ window.__ModuleLoader__.load({
       const tabs = [['settings', 'tab_settings'], ['personality', 'tab_personality'], ['emotion', 'tab_emotion'], ['memory', 'tab_memory']];
       let pane = null;
       if (tab === 'settings') pane = h(SettingsPane, { t: t, data: data, meta: meta, busy: busy, onSetting: onSetting });
-      else if (tab === 'personality') pane = h(PersonalityPane, { t: t, data: data, meta: meta });
+      else if (tab === 'personality') pane = h(PersonalityPane, { t: t, data: data, meta: meta, busy: busy, onApproveProposal: onApproveProposal, onDiscardProposal: onDiscardProposal });
       else if (tab === 'emotion') pane = h(EmotionPane, { t: t, data: data, busy: busy, mood: mood, setMood: setMood, energy: energy, setEnergy: setEnergy, onCheckin: onCheckin });
       else pane = h(MemoryPane, { t: t, data: data, busy: busy, query: query, setQuery: setQuery, kindFilter: kindFilter, setKindFilter: setKindFilter, selectedId: selectedId, setSelectedId: setSelectedId, showForm: showForm, setShowForm: setShowForm, form: form, setForm: setForm, confirmDelete: confirmDelete, setConfirmDelete: setConfirmDelete, onSubmitMemory: onSubmitMemory, onRecall: onRecall, onDelete: onDelete });
 

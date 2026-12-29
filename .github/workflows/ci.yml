@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.3"
+      - name: Install Rust 1.100.1 with wasm32 target
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.100.1
+      - name: Rebuild the Rust/WASM engine from source
+        run: node scripts/build-engine.mjs
+      - name: Engine tests (operator + differential + resident state)
+        run: node scripts/test-engine.mjs
+      - name: Repository self-check
+        run: node scripts/check.mjs
+      - name: Quick benchmark
+        run: node scripts/bench.mjs --quick
