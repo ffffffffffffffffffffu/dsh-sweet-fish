@@ -33,6 +33,7 @@
     "persona",
     "scripts",
     "client.template.js",
+    "bench/js-baseline.mjs",
     "engine/bridge.mjs",
     "engine/sweetfish_engine.wasm"
   ],

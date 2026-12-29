@@ -60,7 +60,7 @@ The packaged `engine/sweetfish_engine.wasm` is shipped, so users do not need Rus
 ```bash
 node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release + copy wasm
 node scripts/test-engine.mjs    # 70 engine checks: operator cases + 1000 random diffs + 80 resident-state sequences
-node scripts/check.mjs          # repository self-check (96 checks)
+node scripts/check.mjs          # repository self-check (97 checks)
 node scripts/bench.mjs          # Rust/WASM vs JS baseline benchmark → bench/RESULTS.md
 ```
 
@@ -72,7 +72,7 @@ Current benchmark: the resident-state Rust engine is faster than the old JS path
 
 ```bash
 node scripts/build.mjs   # rebuild client.js
-node scripts/check.mjs   # run the self-check (96 checks)
+node scripts/check.mjs   # run the self-check (97 checks)
 ```
 
 ### Contributing
@@ -137,7 +137,7 @@ Q 版设计（v1.1.0 起）：
 ```bash
 node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release 并复制 wasm
 node scripts/test-engine.mjs    # 70 项引擎检查：算子用例 + 1000 个随机差分 + 80 条常驻状态序列
-node scripts/check.mjs          # 仓库自检（96 项）
+node scripts/check.mjs          # 仓库自检（97 项）
 node scripts/bench.mjs          # Rust/WASM 对比 JS 基线的性能测试 → bench/RESULTS.md
 ```
 
@@ -149,7 +149,7 @@ node scripts/bench.mjs          # Rust/WASM 对比 JS 基线的性能测试 → 
 
 ```bash
 node scripts/build.mjs   # 重建 client.js
-node scripts/check.mjs   # 跑自检（96 项）
+node scripts/check.mjs   # 跑自检（97 项）
 ```
 
 ### 参与贡献
