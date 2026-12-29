@@ -369,12 +369,18 @@ if (host) {
       const statePath = path.join(tempHome, 'sweet-fish', 'state.json');
       const beforeFailText = readFileSync(statePath, 'utf8');
       const beforeFailState = JSON.parse(beforeFailText);
-      chmodSync(statePath, 0o444);
+      // Windows enforces the read-only bit on the file; POSIX still allows
+      // rename over a read-only file, so make the containing directory read-only
+      // there (writeState creates its temp file in that directory).
+      const readonlyTarget = process.platform === 'win32' ? statePath : path.dirname(statePath);
+      const readonlyMode = process.platform === 'win32' ? 0o444 : 0o555;
+      const restoreMode = process.platform === 'win32' ? 0o666 : 0o755;
+      chmodSync(readonlyTarget, readonlyMode);
       let failedMutate;
       try {
         failedMutate = await callRoute('POST', '/memories', { title: '不应保存', content: '写盘失败时不应该留下未持久化的状态' });
       } finally {
-        chmodSync(statePath, 0o666);
+        chmodSync(readonlyTarget, restoreMode);
       }
       const afterFail = await callRoute('GET', '/state');
       check('写盘失败返回错误且不污染文件与常驻状态', failedMutate.status === 500 && readFileSync(statePath, 'utf8') === beforeFailText && afterFail.status === 200 && afterFail.body.state.memories.length === beforeFailState.memories.length && !afterFail.body.state.memories.some((memory) => memory.title === '不应保存'));
