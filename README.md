@@ -52,16 +52,19 @@ The rule layer lives in `engine/` and is written in Rust:
 - `engine/rules/default.json` — data-driven rules: mood profiles, memory kinds, limits (500 memories / 200 mood entries / text lengths), defaults, traits, settings and persona wrapper text.
 - `engine/src/lib.rs` — deterministic rule engine and normalization logic; compiled to `engine/sweetfish_engine.wasm`.
 - `engine/bridge.mjs` — Node bridge that loads the WASM in-process (no child process, no network, no native addon). The host supplies `now` and `newId`; Rust has no clock on wasm32.
+- **Resident state**: the engine keeps the normalized state inside its WASM instance. Mutation calls send only a small `{ op, body, now, newId }` request and mutate the resident state in place; responses are serialized directly from Rust structs. The Host still checks the state file stamp so external edits are reloaded, and writes the file after each successful mutation. Stateless operations remain available for `normalizeState`, `readState` and persona parsing.
 - `index.js` — Host half is now only a DSH/Cordis + filesystem + HTTP adapter; UI stays in `client.template.js` → `client.js`. A `bench/js-baseline.mjs` copy of the old JS rules exists only for differential tests and benchmarks.
 
 The packaged `engine/sweetfish_engine.wasm` is shipped, so users do not need Rust. To rebuild it (requires Rust with `rustup target add wasm32-unknown-unknown`):
 
 ```bash
 node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release + copy wasm
-node scripts/test-engine.mjs    # Rust engine tests + differential/fuzz tests vs JS baseline
-node scripts/check.mjs          # repository self-check (94 checks)
+node scripts/test-engine.mjs    # 70 engine checks: operator cases + 1000 random diffs + 80 resident-state sequences
+node scripts/check.mjs          # repository self-check (96 checks)
 node scripts/bench.mjs          # Rust/WASM vs JS baseline benchmark → bench/RESULTS.md
 ```
+
+Current benchmark: the resident-state Rust engine is faster than the old JS path on all 12 state operations (about 2.0–2.6×), and about 3.1–4.0× faster than the previous stateless Rust engine. Persona parsing is still a tiny stateless call (microseconds; JS slightly faster there). See `bench/RESULTS.md` for the full table and method.
 
 ### Rebuilding `client.js`
 
@@ -69,7 +72,7 @@ node scripts/bench.mjs          # Rust/WASM vs JS baseline benchmark → bench/R
 
 ```bash
 node scripts/build.mjs   # rebuild client.js
-node scripts/check.mjs   # run the self-check (94 checks)
+node scripts/check.mjs   # run the self-check (96 checks)
 ```
 
 ### Contributing
@@ -126,16 +129,19 @@ Q 版设计（v1.1.0 起）：
 - `engine/rules/default.json`：数据驱动规则——心情参数、记忆类型、容量上限（500 条记忆 / 200 条情绪历史 / 文本长度）、默认值、性格倾向、设置键与人格包装文案。
 - `engine/src/lib.rs`：确定性的规则引擎与归一化逻辑，编译成 `engine/sweetfish_engine.wasm`。
 - `engine/bridge.mjs`：Node 桥接层，在进程内加载 WASM（非常驻子进程、不联网、不需要原生 addon）。时钟 `now` 与 UUID `newId` 由 Host 传入，因为 wasm32 上 Rust 不提供系统时钟。
+- **状态常驻**：引擎把归一化后的状态留在 WASM 实例里。写操作只发送很小的 `{ op, body, now, newId }` 请求并原地修改常驻状态，响应直接从 Rust 结构体序列化。Host 仍检查状态文件的修改标记，外部改动会重新加载；每次成功修改后写回状态文件。`normalizeState`、`readState` 与人格解析保留无状态调用。
 - `index.js`：Host 半端只保留 DSH/Cordis、文件系统与 HTTP 适配；界面仍在 `client.template.js` → `client.js`。`bench/js-baseline.mjs` 是旧 JS 规则的副本，只用于差分测试和性能基准，不参与运行。
 
 打包时会带上 `engine/sweetfish_engine.wasm`，使用者不需要安装 Rust。需要重建引擎时（Rust + `rustup target add wasm32-unknown-unknown`）：
 
 ```bash
 node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release 并复制 wasm
-node scripts/test-engine.mjs    # Rust 引擎测试 + 对旧 JS 基线的差分与随机测试
-node scripts/check.mjs          # 仓库自检（94 项）
+node scripts/test-engine.mjs    # 70 项引擎检查：算子用例 + 1000 个随机差分 + 80 条常驻状态序列
+node scripts/check.mjs          # 仓库自检（96 项）
 node scripts/bench.mjs          # Rust/WASM 对比 JS 基线的性能测试 → bench/RESULTS.md
 ```
+
+当前基准：状态常驻 Rust 引擎在全部 12 项状态操作上都比旧 JS 路径更快（约 2.0–2.6×），比上一版无状态 Rust 引擎快约 3.1–4.0×。人格解析仍是无状态的小调用（微秒级，JS 略快）。完整表格与测试方法见 `bench/RESULTS.md`。
 
 ### 重新构建 client.js
 
@@ -143,7 +149,7 @@ node scripts/bench.mjs          # Rust/WASM 对比 JS 基线的性能测试 → 
 
 ```bash
 node scripts/build.mjs   # 重建 client.js
-node scripts/check.mjs   # 跑自检（94 项）
+node scripts/check.mjs   # 跑自检（96 项）
 ```
 
 ### 参与贡献

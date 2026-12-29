@@ -12,7 +12,7 @@
  * Nothing outside the Sweet Fish data directory and the personal brain file is
  * ever written.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -157,6 +157,41 @@ function writeState(dshHome, state) {
   }
 }
 
+/*
+ * Resident state cache. The Rust engine keeps the normalized State in its
+ * WASM instance between requests, so mutation calls only send a small delta
+ * { op, body, now, newId } instead of serializing/parsing the whole state
+ * twice per request. We still check the file stamp so edits made outside the
+ * plugin (or another process) are picked up.
+ */
+let loadedStatePath = null;
+let loadedStateStamp = null;
+
+function stateStamp(dshHome) {
+  const file = stateFile(dshHome);
+  try {
+    const info = statSync(file);
+    return `${file}:${info.mtimeMs}:${info.size}`;
+  } catch {
+    return `${file}:missing`;
+  }
+}
+
+function markStateWritten(dshHome) {
+  loadedStatePath = stateFile(dshHome);
+  loadedStateStamp = stateStamp(dshHome);
+}
+
+function ensureEngineState(dshHome, now) {
+  const file = stateFile(dshHome);
+  const stamp = stateStamp(dshHome);
+  if (loadedStatePath === file && loadedStateStamp === stamp) return;
+  const result = engine.call({ op: 'state_load', state: readRawState(dshHome), now });
+  if (!result.ok) throw new Error(result.error || 'dsh-sweet-fish: cannot load state');
+  loadedStatePath = file;
+  loadedStateStamp = stamp;
+}
+
 function buildMeta(dshHome) {
   return {
     version: PACKAGE_INFO.version,
@@ -237,6 +272,7 @@ function applyOperation(res, dshHome, request) {
     return;
   }
   writeState(dshHome, result.state);
+  markStateWritten(dshHome);
   const extra = result.createdId === undefined ? {} : { createdId: result.createdId };
   sendState(res, dshHome, result.state, extra);
 }
@@ -250,23 +286,30 @@ async function handleApi(req, res, dshHome, ctx) {
   try {
     const now = nowIso();
     if (req.method === 'GET' && route === '/state') {
-      const state = engine.call({ op: 'get_state', state: readRawState(dshHome), now }).state;
-      if (!existsSync(stateFile(dshHome))) writeState(dshHome, state);
-      return sendState(res, dshHome, state);
+      ensureEngineState(dshHome, now);
+      const result = engine.call({ op: 'state_get' });
+      if (!result.ok) return sendJson(res, Number.isInteger(result.status) ? result.status : 400, { ok: false, error: result.error || 'operation failed' });
+      if (!existsSync(stateFile(dshHome))) {
+        writeState(dshHome, result.state);
+        markStateWritten(dshHome);
+      }
+      return sendState(res, dshHome, result.state);
+    }
+    if (req.method === 'POST' && ['/settings', '/emotion/checkin', '/memories', '/memories/recall', '/memories/delete'].includes(route)) {
+      ensureEngineState(dshHome, now);
     }
     if (req.method === 'POST' && route === '/settings') {
       const body = await readJsonBody(req);
-      return applyOperation(res, dshHome, { op: 'update_settings', state: readRawState(dshHome), body, now });
+      return applyOperation(res, dshHome, { op: 'state_update_settings', body, now });
     }
     if (req.method === 'POST' && route === '/emotion/checkin') {
       const body = await readJsonBody(req);
-      return applyOperation(res, dshHome, { op: 'checkin_emotion', state: readRawState(dshHome), body, now });
+      return applyOperation(res, dshHome, { op: 'state_checkin_emotion', body, now });
     }
     if (req.method === 'POST' && route === '/memories') {
       const body = await readJsonBody(req);
       return applyOperation(res, dshHome, {
-        op: 'create_memory',
-        state: readRawState(dshHome),
+        op: 'state_create_memory',
         body,
         now,
         newId: randomUUID(),
@@ -274,11 +317,11 @@ async function handleApi(req, res, dshHome, ctx) {
     }
     if (req.method === 'POST' && route === '/memories/recall') {
       const body = await readJsonBody(req);
-      return applyOperation(res, dshHome, { op: 'recall_memory', state: readRawState(dshHome), body, now });
+      return applyOperation(res, dshHome, { op: 'state_recall_memory', body, now });
     }
     if (req.method === 'POST' && route === '/memories/delete') {
       const body = await readJsonBody(req);
-      return applyOperation(res, dshHome, { op: 'delete_memory', state: readRawState(dshHome), body, now });
+      return applyOperation(res, dshHome, { op: 'state_delete_memory', body, now });
     }
     return sendJson(res, 404, { ok: false, error: 'not found' });
   } catch (error) {

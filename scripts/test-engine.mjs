@@ -229,6 +229,72 @@ for (let i = 0; i < fuzzCount; i++) {
 }
 check(`${fuzzCount} 个确定性随机用例 Rust === JS`, fuzzFailures === 0, `${fuzzFailures} mismatches`);
 
+console.log('[5b/6] 状态常驻引擎差分');
+{
+  let jsState = plain(base.normalizeState(stateWithMem, NOW));
+  const loadRes = engine.call({ op: 'state_load', state: plain(stateWithMem), now: NOW });
+  diff('常驻：state_load', loadRes, { ok: true, state: jsState });
+  const seq = [
+    { op: 'state_get' },
+    { op: 'state_update_settings', body: { reduceMotion: true } },
+    { op: 'state_checkin_emotion', body: { mood: 'joy', energy: 0.8 } },
+    { op: 'state_create_memory', body: { title: '常驻', content: 'stateful memory', tags: ['a', 'a'], importance: 4 }, newId: ID },
+    { op: 'state_recall_memory', body: { id: ID } },
+    { op: 'state_delete_memory', body: { id: ID } },
+    { op: 'state_recall_memory', body: { id: 'not-there' } },
+    { op: 'state_checkin_emotion', body: { mood: 'nope' } },
+    { op: 'state_create_memory', body: { content: '   ' }, newId: 'nope' },
+    { op: 'state_update_settings', body: { showMascot: 'no' } },
+    { op: 'state_get' },
+  ];
+  for (const step of seq) {
+    const req = plain({ ...step, now: NOW });
+    const rust = plain(engine.call(req));
+    const baseOp = req.op === 'state_get' ? 'get_state' : req.op.replace(/^state_/, '');
+    const js = plain(base.handleOperation({ ...req, op: baseOp, state: jsState }));
+    diff(`常驻序列：${req.op}`, rust, js);
+    if (js.ok) jsState = js.state;
+  }
+  engine.call({ op: 'state_load', state: null, now: NOW });
+  diff('常驻：state_load(null) 重置', engine.call({ op: 'state_get' }), { ok: true, state: plain(base.defaultState()) });
+}
+let seqFailures = 0;
+const seqCount = 80;
+for (let s = 0; s < seqCount; s++) {
+  const initial = plain(randomState());
+  const rustLoad = plain(engine.call({ op: 'state_load', state: initial, now: NOW }));
+  const jsLoad = plain({ ok: true, state: base.handleOperation({ op: 'get_state', state: initial, now: NOW }).state });
+  let jsState = jsLoad.state;
+  if (!isDeepStrictEqual(rustLoad, jsLoad)) { seqFailures++; continue; }
+  for (let step = 0; step < 8; step++) {
+    const op = pick(['get_state', 'update_settings', 'checkin_emotion', 'create_memory', 'recall_memory', 'delete_memory']);
+    const req = { op: op === 'get_state' ? 'state_get' : 'state_' + op, now: NOW };
+    if (op === 'update_settings') req.body = { reduceMotion: pick([true, false, 'x']), showMascot: pick([true, false, 1]), injectPersona: pick([true, false, null]) };
+    if (op === 'checkin_emotion') req.body = { mood: pick([...moodIds, 'bogus', null]), energy: pick([0.1, 0.8, 2, -1, '0.4', 'bad', null]) };
+    if (op === 'create_memory') {
+      req.body = { title: pick(['', 'T', null, 0]), content: pick(['hello', '第一行\n第二行', '', 42]), kind: pick(kinds), tags: randomTags(), importance: pick([1, 4, '4.6', 'bad', null]), emotion: pick([...moodIds, 'bogus', null]) };
+      req.newId = `seq-${s}-${step}`;
+    }
+    if (op === 'recall_memory' || op === 'delete_memory') {
+      const ids = (jsState.memories || []).map((memory) => memory.id);
+      req.body = { id: ids.length && rand() < 0.7 ? pick(ids) : pick(['nope', 'm0', 7, null]) };
+    }
+    const rust = plain(engine.call(req));
+    const js = plain(base.handleOperation({ ...req, op, state: jsState }));
+    if (!isDeepStrictEqual(rust, js)) {
+      seqFailures++;
+      if (seqFailures <= 2) console.log(`  常驻随机差异 seq=${s} step=${step} op=${op}\n  req=${JSON.stringify(req).slice(0, 300)}\n  rust=${JSON.stringify(rust).slice(0, 400)}\n  js=${JSON.stringify(js).slice(0, 400)}`);
+      break;
+    }
+    if (js.ok) jsState = js.state;
+    if (!js.ok) {
+      const after = plain(engine.call({ op: 'state_get' }));
+      if (!isDeepStrictEqual(after, { ok: true, state: jsState })) { seqFailures++; break; }
+    }
+  }
+}
+check(`${seqCount} 条状态常驻随机序列与 JS 基线一致`, seqFailures === 0, `${seqFailures} mismatches`);
+
 console.log('[6/6] 接口与稳定性');
 let badRequest = engine.call({ op: 'nope' });
 check('未知 op 返回错误 JSON 而不崩溃', badRequest.ok === false && badRequest.status === 400);

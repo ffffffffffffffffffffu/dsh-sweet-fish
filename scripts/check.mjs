@@ -88,6 +88,7 @@ try { wasmEngine = createEngine(wasmPath); check('WASM 规则引擎可加载', t
 if (wasmEngine) {
   const info = wasmEngine.call({ op: 'engine_info' });
   check('WASM 引擎返回 engine_info', info.ok === true && info.engine?.name === 'sweetfish-engine' && info.engine?.runtime === 'wasm');
+  check('WASM 引擎声明状态常驻接口', ['state_load', 'state_get', 'state_update_settings', 'state_checkin_emotion', 'state_create_memory', 'state_recall_memory', 'state_delete_memory'].every((op) => info.engine?.operations?.includes(op)));
   check('规则表 moods / memoryKinds / traits / settings 非空', Object.keys(wasmEngine.moods).length === 8 && wasmEngine.memoryKinds.length === 5 && wasmEngine.traits.length === 8 && wasmEngine.settings.length === 3);
   const norm = wasmEngine.call({ op: 'normalize_state', state: null, now: '2026-12-29T00:00:00.000Z' });
   check('WASM 引擎归一化默认状态', norm.ok === true && norm.state.settings.showMascot === true && norm.state.personality.traits.length === 8 && norm.state.emotion.current.id === 'calm');
@@ -325,6 +326,10 @@ if (host) {
       check('API POST /memories/delete 删除记忆', del.status === 200 && del.body.state.memories.length === 0);
       const persisted = JSON.parse(readFileSync(path.join(tempHome, 'sweet-fish', 'state.json'), 'utf8'));
       check('状态已真实落盘到本地 JSON', persisted.settings.reduceMotion === true && Array.isArray(persisted.memories));
+      persisted.settings.reduceMotion = false;
+      writeFileSync(path.join(tempHome, 'sweet-fish', 'state.json'), `${JSON.stringify(persisted, null, 2)}\n`, 'utf8');
+      const reloaded = await callRoute('GET', '/state');
+      check('外部修改 state 文件后常驻引擎重新加载', reloaded.status === 200 && reloaded.body.state.settings.reduceMotion === false);
     }
   } catch (e) {
     check('本地状态 API 冒烟', false, e.message);

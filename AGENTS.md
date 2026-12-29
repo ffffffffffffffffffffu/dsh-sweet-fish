@@ -8,7 +8,8 @@ A plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish st
 
 - Registers `sweetfish-mascot` under `shell.overlay`, a `sweetfish` page under `settings.section`, a `dsh-sweet-fish` main panel, and a `dsh-sweet-fish` row under `sidebar.panellist`. The UI reads no session data, calls no model, and makes no network requests.
 - The rule layer is a **Rust engine compiled to WebAssembly** (`engine/src/lib.rs`, `engine/rules/default.json` → `engine/sweetfish_engine.wasm`), loaded in-process by `engine/bridge.mjs`. It owns defaults, normalization, settings, mood check-ins, memory CRUD/limits and persona parsing/wrapping. The host supplies `now`/`newId` because wasm32 has no system clock or random source.
-- `index.js` is a thin Host adapter: it connects to DSH via `systemPrompt.context` and the local `/api/sweet-fish/*` API, does filesystem atomic writes, and passes state/persona text to the Rust engine. All rendering (mascot + panel) lives in the browser half `client.template.js` → `client.js`.
+- **Resident state:** the normalized state lives inside the WASM engine between calls (`state_load`, `state_get`, `state_*` mutation ops). Runtime mutations send only `{ op, body, now, newId }`, mutate in place, and serialize straight from Rust structs; stateless ops remain for `normalizeState`, `readState` and persona parsing. The Host writes the state file after successful mutations and checks its mtime+size stamp so external edits are reloaded through `state_load`.
+- `index.js` is a thin Host adapter: it connects to DSH via `systemPrompt.context` and the local `/api/sweet-fish/*` API, does filesystem atomic writes and file-stamp checks, and passes state/persona text to the Rust engine. All rendering (mascot + panel) lives in the browser half `client.template.js` → `client.js`.
 - The supported DSH range is declared in `package.json` under `engines.dsh` (currently `^0.4.0-rc.1`).
 - Every user gets their own Sweet Fish. The package ships only the zero-start seed `persona/brain.md`. On first run, if `$DSH_HOME/brain.md` (usually `~/.dsh/brain.md`) is missing or empty, the host half copies the bundled seed there once; from then on that living personal brain is injected through `systemPrompt.context` (`sweet-fish:persona`, order 260). Never overwrite a non-empty personal brain. Only the basics are fixed (call the user 「主人」, be honest, never fabricate memories or feelings); personality grows from real conversation. The bundled seed contains no old persona, backstory or memories.
 - **A personal `brain.md` is private and must never be uploaded.** Never commit, push, upload, attach, or paste the contents of a user's `~/.dsh/brain.md` (or any personal copy) into the repository, issues, pull requests, docs, logs, screenshots, or chat output. Only the bundled seed `persona/brain.md` belongs in git. The root `.gitignore` ignores `brain.md` outside `persona/brain.md` as a safety net.
@@ -17,7 +18,7 @@ A plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish st
 
 | Path | Purpose |
 | --- | --- |
-| `index.js` | Host-half DSH/filesystem adapter: seeds/reads the personal `brain.md`, injects persona context, serves `/api/sweet-fish`; delegates all rules to the WASM engine |
+| `index.js` | Host-half DSH/filesystem adapter: seeds/reads the personal `brain.md`, injects persona context, serves `/api/sweet-fish`, keeps the WASM resident state in sync with the state file; delegates all rules to the WASM engine |
 | `engine/src/lib.rs`, `engine/Cargo.toml`, `engine/rules/default.json` | Rust rule engine source and embedded rule table |
 | `engine/sweetfish_engine.wasm`, `engine/bridge.mjs` | Built WASM artifact shipped with the plugin and the Node in-process bridge |
 | `bench/js-baseline.mjs`, `scripts/test-engine.mjs`, `scripts/bench.mjs`, `bench/RESULTS.md` | Original-JS reference for differential/fuzz tests and performance benchmark; results report |
@@ -61,7 +62,8 @@ A plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish st
 - Edit `engine/rules/default.json` for data/limits/defaults/persona copy, or `engine/src/lib.rs` for rule logic.
 - Rebuild with `node scripts/build-engine.mjs` (needs Rust and `rustup target add wasm32-unknown-unknown`); commit the regenerated `engine/sweetfish_engine.wasm` together with the source and `engine/Cargo.lock`.
 - Keep `bench/js-baseline.mjs` semantically equal to the old rule behavior when changing shared semantics, so `node scripts/test-engine.mjs` can catch parity bugs. If a deliberate behavior change is made, update the baseline/tests in the same change and explain it in the PR.
-- Run `node scripts/test-engine.mjs` (engine unit checks + 1000 deterministic differential fuzz cases) and `node scripts/check.mjs` (94 checks, including WASM load, host API and UI smoke). Run `node scripts/bench.mjs` when changing engine internals and update `bench/RESULTS.md` if performance changed.
+- Run `node scripts/test-engine.mjs` (70 engine checks: operator cases + 1000 deterministic differential fuzz cases + 80 resident-state random sequences) and `node scripts/check.mjs` (96 checks, including WASM load, resident-state ops, host API, external state-file reload and UI smoke). Run `node scripts/bench.mjs` when changing engine internals and update `bench/RESULTS.md` if performance changed.
+- Keep resident-state error handling non-mutating: `state_*` errors must leave the cached state unchanged and must not make the Host write a file. Also preserve stateless-op parity with `bench/js-baseline.mjs`.
 - Never edit `engine/sweetfish_engine.wasm` by hand; rebuild it from `engine/`.
 
 ### Rebuilding `client.js`
@@ -74,9 +76,9 @@ node scripts/build.mjs
 
 ### What the self-check covers
 
-`node scripts/check.mjs` checks: manifest and exported files, `locale/*.json`, script syntax, the Rust/WASM engine artifact and its `engine_info`/rules/default normalization, `client.js` matching a rebuild from template and assets, secret and sensitive-file scanning, Host persona injection, the local state API (settings / emotion check-in / memory create, recall, delete, persistence, engine meta), and a browser-half smoke test (module load, dictionary and slot registration, mascot render, settings-section registration).
+`node scripts/check.mjs` checks: manifest and exported files, `locale/*.json`, script syntax, the Rust/WASM engine artifact and its `engine_info`/rules/default normalization/stateful ops, `client.js` matching a rebuild from template and assets, secret and sensitive-file scanning, Host persona injection, the local state API (settings / emotion check-in / memory create, recall, delete, persistence, external state-file reload, engine meta), and a browser-half smoke test (module load, dictionary and slot registration, mascot render, settings-section registration).
 
-`node scripts/test-engine.mjs` runs the engine against `bench/js-baseline.mjs`: deterministic operator cases plus 1000 seeded fuzz cases covering malformed states, limits, persona parsing, invalid inputs and memory operations. `node scripts/bench.mjs` writes the Rust/WASM vs JS latency comparison to `bench/RESULTS.md` (current result: the JS baseline is faster in this per-call JSON-boundary microbenchmark; see the report for numbers).
+`node scripts/test-engine.mjs` runs the engine against `bench/js-baseline.mjs`: deterministic operator cases, 1000 seeded fuzz cases covering malformed states/limits/persona parsing/invalid inputs/memory operations, and 80 resident-state random sequences (including checks that failed ops leave the cache unchanged). `node scripts/bench.mjs` writes the Rust/WASM vs JS latency comparison to `bench/RESULTS.md` (current result: the resident-state Rust engine is faster than the old JS path on all 12 state operations, about 2.0–2.6×, and about 3.1–4.0× faster than the previous stateless Rust engine; persona parsing remains a tiny stateless call where JS is slightly faster — see the report).
 
 ### Manual verification (when practical before merge)
 

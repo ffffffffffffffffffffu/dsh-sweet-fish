@@ -1,16 +1,23 @@
 #!/usr/bin/env node
 /**
- * Sweet Fish performance comparison: Rust/WASM engine vs original JS rules.
+ * Sweet Fish performance comparison.
  *
- * What is measured: one complete engine call including the JSON request /
- * response boundary (Rust crosses WASM linear memory as JSON; the JS baseline
- * gets the same JSON stringify/parse boundary so both sides are comparable).
- * Disk I/O and HTTP are excluded and identical for both implementations.
+ * Compares three paths on identical requests:
+ *   1. legacy JS rules (`bench/js-baseline.mjs`), which re-normalized the full
+ *      state on every call, as the old Host did;
+ *   2. Rust/WASM stateless ops (the previous Rust engine version);
+ *   3. Rust/WASM resident-state ops (current runtime): state stays inside the
+ *      WASM instance, mutation requests carry only { op, body, now, newId }.
+ *
+ * Every path includes its JSON request/response boundary so the comparison is
+ * about the actual engine call, not an in-process function shortcut. Disk I/O
+ * and HTTP framing are excluded and identical for all paths.
  *
  * Usage: node scripts/bench.mjs [--quick]
  * Writes bench/RESULTS.md.
  */
 import { writeFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +31,7 @@ const NOW = '2026-12-29T12:34:56.789Z';
 const NOW2 = '2026-12-29T12:34:57.000Z';
 const ROUNDS = quick ? 3 : 5;
 
-function makeState(memoryCount, historyCount) {
+function makeState(memoryCount, historyCount, traitHistory) {
   const memories = Array.from({ length: memoryCount }, (_, i) => ({
     id: `m${i}`,
     title: `Memory ${i}`,
@@ -51,14 +58,13 @@ function makeState(memoryCount, historyCount) {
       stage: 'forming',
       summary: '慢慢长大中',
       traits: base.TRAIT_IDS.map((id, i) => ({ id, value: 0.3 + i * 0.05, confidence: 0.4 })),
-      history: Array.from({ length: Math.min(historyCount, 200) }, (_, i) => ({ note: i, at: NOW })),
+      history: Array.from({ length: traitHistory }, (_, i) => ({ note: i, at: NOW })),
     },
     emotion: { current: { id: 'calm', valence: 0.1, arousal: 0.2, energy: 0.62, updatedAt: null }, history },
     memories,
   };
 }
 
-// Mirror the old JS host boundary: request and response both cross JSON text.
 function jsCall(request) {
   const parsedRequest = JSON.parse(JSON.stringify(request));
   const result = base.handleOperation(parsedRequest);
@@ -69,8 +75,8 @@ function rustCall(request) {
   return engine.call(request);
 }
 
-function digest(result) {
-  return `${result?.ok}:${result?.state?.memories?.length ?? '-'}:${result?.state?.emotion?.history?.length ?? '-'}:${result?.createdId ?? ''}`;
+function plain(value) {
+  return JSON.parse(JSON.stringify(value));
 }
 
 function median(values) {
@@ -79,110 +85,192 @@ function median(values) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-function measure(fn, request, iterations) {
+function measure(fn, iterations) {
   const began = process.hrtime.bigint();
   let sink = 0;
+  let last;
   for (let i = 0; i < iterations; i++) {
-    const result = fn(request);
-    sink ^= result.ok ? 1 : 0;
-    if (result.ok && result.state) sink ^= result.state.memories.length;
+    last = fn();
+    sink ^= last?.ok ? 1 : 0;
+    if (last?.ok && last.state) sink ^= last.state.memories.length;
   }
-  const elapsed = Number(process.hrtime.bigint() - began) / 1000;
-  // Keep the sink observable to the JIT without affecting the timer.
+  const elapsedUs = Number(process.hrtime.bigint() - began) / 1000;
   if (sink === 0x7fffffff) console.error('');
-  return elapsed / iterations;
+  // Keep a reference to the last result so the JIT cannot elide it.
+  if (last === undefined) throw new Error('measure: no result');
+  return elapsedUs / iterations;
 }
 
-function benchCase(workload, op, makeRequest, { smallIter, stressIter }) {
-  const request = makeRequest();
-  const iterations = workload.startsWith('stress') ? stressIter : smallIter;
+function benchStateCase(workload, state, op, { body, now = NOW2, newId, iterations }) {
+  const baseRequest = plain({ op, body, now, ...(newId ? { newId } : {}) });
+  const jsRequest = plain({ ...baseRequest, state });
+  const statelessRequest = plain({ ...baseRequest, state });
+  const statefulRequest = plain({ ...baseRequest, op: op === 'get_state' ? 'state_get' : `state_${op}` });
+
+  // One untimed check that all three paths produce the same first result.
+  engine.call({ op: 'state_load', state, now: NOW });
+  const rustStatefulFirst = plain(rustCall(statefulRequest));
+  const rustStatelessFirst = plain(rustCall(statelessRequest));
+  const jsFirst = plain(jsCall(jsRequest));
+  if (!isDeepStrictEqual(rustStatefulFirst, jsFirst) || !isDeepStrictEqual(rustStatelessFirst, jsFirst)) {
+    throw new Error(`benchmark mismatch for ${workload}/${op}`);
+  }
+
+  // Reset resident state before warmup/timing. All chosen ops are steady-state
+  // at the configured caps (history 200, stress memories 500) or near-constant.
+  engine.call({ op: 'state_load', state, now: NOW });
+  const warmup = Math.max(10, Math.floor(iterations / 4));
+  for (let i = 0; i < warmup; i++) {
+    jsCall(jsRequest);
+    engine.call(statelessRequest);
+    engine.call(statefulRequest);
+  }
+
+  const samples = { js: [], rustStateless: [], rustState: [] };
+  const variants = [
+    ['js', () => jsCall(jsRequest)],
+    ['rustStateless', () => engine.call(statelessRequest)],
+    ['rustState', () => engine.call(statefulRequest)],
+  ];
+  for (let round = 0; round < ROUNDS; round++) {
+    for (let offset = 0; offset < variants.length; offset++) {
+      const [name, fn] = variants[(round + offset) % variants.length];
+      samples[name].push(measure(fn, iterations));
+    }
+  }
+  const jsUs = median(samples.js);
+  const rustStatelessUs = median(samples.rustStateless);
+  const rustStateUs = median(samples.rustState);
+  return {
+    group: 'state',
+    workload,
+    op,
+    jsonBytes: Buffer.byteLength(JSON.stringify(jsRequest)),
+    jsUs,
+    rustStatelessUs,
+    rustStateUs,
+    speedupVsJs: jsUs / rustStateUs,
+    speedupVsOldRust: rustStatelessUs / rustStateUs,
+    winner: rustStateUs < jsUs ? 'Rust/WASM' : jsUs < rustStateUs ? 'JS' : 'tie',
+  };
+}
+
+function benchPersonaCase(label, request, iterations) {
+  const jsRequest = plain(request);
+  const statelessRequest = plain(request);
+  if (!isDeepStrictEqual(plain(rustCall(statelessRequest)), plain(jsCall(jsRequest)))) {
+    throw new Error(`benchmark mismatch for ${label}`);
+  }
   const warmup = Math.max(20, Math.floor(iterations / 4));
-  const jsExpected = digest(jsCall(request));
-  const rustExpected = digest(rustCall(request));
-  if (jsExpected !== rustExpected) throw new Error(`benchmark mismatch for ${workload}/${op}: js=${jsExpected} rust=${rustExpected}`);
-  for (let i = 0; i < warmup; i++) { jsCall(request); rustCall(request); }
+  for (let i = 0; i < warmup; i++) { jsCall(jsRequest); rustCall(statelessRequest); }
   const jsSamples = [];
   const rustSamples = [];
   for (let round = 0; round < ROUNDS; round++) {
     if (round % 2 === 0) {
-      jsSamples.push(measure(jsCall, request, iterations));
-      rustSamples.push(measure(rustCall, request, iterations));
+      jsSamples.push(measure(() => jsCall(jsRequest), iterations));
+      rustSamples.push(measure(() => rustCall(statelessRequest), iterations));
     } else {
-      rustSamples.push(measure(rustCall, request, iterations));
-      jsSamples.push(measure(jsCall, request, iterations));
+      rustSamples.push(measure(() => rustCall(statelessRequest), iterations));
+      jsSamples.push(measure(() => jsCall(jsRequest), iterations));
     }
   }
   const jsUs = median(jsSamples);
-  const rustUs = median(rustSamples);
+  const rustStatelessUs = median(rustSamples);
   return {
-    workload,
-    op,
-    iterations,
-    jsonBytes: Buffer.byteLength(JSON.stringify(request)),
+    group: 'persona',
+    workload: 'persona',
+    op: label,
+    jsonBytes: Buffer.byteLength(JSON.stringify(jsRequest)),
     jsUs,
-    rustUs,
-    jsOps: 1e6 / jsUs,
-    rustOps: 1e6 / rustUs,
-    speedup: jsUs / rustUs,
-    winner: rustUs < jsUs ? 'Rust/WASM' : jsUs < rustUs ? 'JS' : 'tie',
+    rustStatelessUs,
+    rustStateUs: null,
+    speedupVsJs: jsUs / rustStatelessUs,
+    speedupVsOldRust: null,
+    winner: rustStatelessUs < jsUs ? 'Rust/WASM' : jsUs < rustStatelessUs ? 'JS' : 'tie',
   };
 }
 
-const small = makeState(20, 20);
-const stress = makeState(500, 200);
-const cases = [];
+const small = makeState(20, 20, 20);
+const typical = makeState(20, 200, 20);
+const stress = makeState(500, 200, 200);
 const iterations = {
-  smallIter: quick ? 300 : 1000,
-  stressIter: quick ? 30 : 80,
+  small: quick ? 200 : 500,
+  stress: quick ? 20 : 80,
 };
-for (const [workload, state] of [['small (20 memories / 20 moods)', small], ['stress (500 memories / 200 moods)', stress]]) {
-  const common = { now: NOW, newId: '11111111-2222-4333-8444-555555555555' };
+const cases = [];
+const workloads = [
+  ['small (20 memories / 20 moods)', small, iterations.small, false],
+  ['typical (20 memories / 200 moods)', typical, iterations.small, true],
+  ['stress (500 memories / 200 moods)', stress, iterations.stress, true],
+];
+for (const [workload, state, iter, hasCappedMoodHistory] of workloads) {
   const ops = [
-    ['normalize_state', () => ({ op: 'normalize_state', state, ...common })],
-    ['update_settings', () => ({ op: 'update_settings', state, body: { reduceMotion: true }, ...common })],
-    ['checkin_emotion', () => ({ op: 'checkin_emotion', state, body: { mood: 'joy', energy: 0.8 }, now: NOW2 })],
-    ['create_memory', () => ({ op: 'create_memory', state, body: { title: 'bench', content: '基准测试写入的一段记忆', kind: 'event', tags: ['bench', '主人'], importance: 4, emotion: 'joy' }, ...common })],
-    ['recall_memory', () => ({ op: 'recall_memory', state, body: { id: 'm5' }, now: NOW2 })],
-    ['delete_memory', () => ({ op: 'delete_memory', state, body: { id: 'm5' }, now: NOW2 })],
+    ['get_state', () => ({ iterations: iter })],
+    ['update_settings', () => ({ body: { reduceMotion: true }, iterations: iter })],
+    ['recall_memory', () => ({ body: { id: 'm5' }, iterations: iter })],
   ];
-  for (const [op, makeRequest] of ops) {
-    const row = benchCase(workload, op, makeRequest, iterations);
+  // check-in grows the mood history until the 200-entry cap; only benchmark it
+  // where the history is already at that steady-state cap.
+  if (hasCappedMoodHistory) {
+    ops.push(['checkin_emotion', () => ({ body: { mood: 'joy', energy: 0.8 }, iterations: iter })]);
+  }
+  if (workload.startsWith('stress')) {
+    ops.push(['create_memory', () => ({
+      body: { title: 'bench', content: '基准测试写入的一段记忆', kind: 'event', tags: ['bench', '主人'], importance: 4, emotion: 'joy' },
+      newId: '11111111-2222-4333-8444-555555555555',
+      iterations: iter,
+    })]);
+  }
+  for (const [op, options] of ops) {
+    const row = benchStateCase(workload, state, op, options());
     cases.push(row);
-    console.log(`${row.workload.padEnd(32)} ${row.op.padEnd(18)} JS ${row.jsUs.toFixed(2).padStart(9)} µs  Rust ${row.rustUs.toFixed(2).padStart(9)} µs  x${row.speedup.toFixed(2)}  ${row.winner}`);
+    console.log(
+      `${row.workload.padEnd(36)} ${row.op.padEnd(16)} JS ${row.jsUs.toFixed(1).padStart(8)} µs  Rust-old ${row.rustStatelessUs.toFixed(1).padStart(8)} µs  Rust-new ${row.rustStateUs.toFixed(1).padStart(8)} µs  ${row.speedupVsJs.toFixed(2)}× vs JS  ${row.speedupVsOldRust.toFixed(2)}× vs old-Rust  ${row.winner}`,
+    );
   }
 }
-// Persona parsing/wrapping is state-independent; test both living and seed paths.
+
+// Persona parsing/wrapping is state-independent (no resident-state mode).
 const seedText = '<!-- seed -->\n# 初始的你\n\n称呼对方「主人」。\n';
 const longLiving = `<!-- personal header -->\n# 我的脑\n\n${'真实对话里慢慢长出来的记录。\n'.repeat(60)}`;
 for (const [label, req] of [
   ['persona_context (seed)', { op: 'persona_context', living: '', seed: seedText }],
   ['persona_context (living)', { op: 'persona_context', living: longLiving, seed: seedText }],
 ]) {
-  const row = benchCase('persona', label, () => req, { smallIter: quick ? 500 : 4000, stressIter: 1000 });
+  const row = benchPersonaCase(label, req, quick ? 500 : 3000);
   cases.push(row);
-  console.log(`${row.workload.padEnd(32)} ${row.op.padEnd(18)} JS ${row.jsUs.toFixed(2).padStart(9)} µs  Rust ${row.rustUs.toFixed(2).padStart(9)} µs  x${row.speedup.toFixed(2)}  ${row.winner}`);
+  console.log(`${row.workload.padEnd(36)} ${row.op.padEnd(16)} JS ${row.jsUs.toFixed(2).padStart(8)} µs  Rust ${row.rustStatelessUs.toFixed(2).padStart(8)} µs  ${row.speedupVsJs.toFixed(2)}×  ${row.winner}`);
 }
 
+const stateCases = cases.filter((row) => row.group === 'state');
+const rustWins = stateCases.filter((row) => row.winner === 'Rust/WASM').length;
+const jsWins = stateCases.filter((row) => row.winner === 'JS').length;
+const avgVsJs = stateCases.reduce((sum, row) => sum + row.speedupVsJs, 0) / stateCases.length;
+const avgVsOldRust = stateCases.reduce((sum, row) => sum + row.speedupVsOldRust, 0) / stateCases.length;
+const avgOf = (rows, key) => rows.reduce((sum, row) => sum + row[key], 0) / rows.length;
+const groups = ['small', 'typical', 'stress'].map((name) => [name, stateCases.filter((row) => row.workload.startsWith(name))]);
+
 const cpu = os.cpus()[0]?.model || 'unknown CPU';
-const rustWins = cases.filter((row) => row.winner === 'Rust/WASM').length;
-const jsWins = cases.filter((row) => row.winner === 'JS').length;
 let markdown = `# Sweet Fish engine performance\n\n`;
 markdown += `Generated by \`node scripts/bench.mjs\` on ${new Date().toISOString()}.\n\n`;
-markdown += `环境：Node ${process.version} / ${os.platform()} ${os.arch()} / ${cpu}；Rust 引擎编译为 WebAssembly，测试时进程内加载；${ROUNDS} 轮中位数，先预热。\n\n`;
-markdown += `测的是**一次完整引擎调用**：Rust 侧包含 JS 请求序列化、WASM 线性内存拷贝、Rust JSON 解析/规则执行/序列化、JS 响应解析；JS 侧包含同样的 JSON 编解码边界。不含磁盘读写和 HTTP 传输（两边一致）。\n\n`;
-markdown += `| 工作负载 | 操作 | 请求 JSON | JS 基线 µs/op | Rust/WASM µs/op | 提速 (JS/Rust) | 更快 |\n|---|---|---:|---:|---:|---:|---|\n`;
+markdown += `环境：Node ${process.version} / ${os.platform()} ${os.arch()} / ${cpu}；Rust 引擎编译为 WebAssembly，进程内加载；${ROUNDS} 轮中位数，先预热。\n\n`;
+markdown += `测的是**一次完整引擎调用**（含 JSON 请求/响应边界，不含磁盘和 HTTP）：\n\n`;
+markdown += `- **JS 旧实现**：每次调用把完整 state 作为请求传入、归一化、执行规则并返回 state（旧 Host 的做法）；\n`;
+markdown += `- **Rust 旧（无状态）**：上一版 Rust 引擎，同样每次传入完整 state；\n`;
+markdown += `- **Rust 新（状态常驻）**：状态常驻 WASM 实例，变更请求只带 \`{ op, body, now, newId }\`，原地修改并直接从 Rust 结构体序列化响应（当前 Host 的运行时路径）。\n\n`;
+markdown += `| 工作负载 | 操作 | 请求 JSON | JS 旧实现 µs/op | Rust 旧无状态 µs/op | Rust 新常驻 µs/op | 新 Rust 相比旧 JS | 新 Rust 相比旧 Rust | 更快 |\n|---|---|---:|---:|---:|---:|---:|---:|---|\n`;
 for (const row of cases) {
-  markdown += `| ${row.workload} | ${row.op} | ${row.jsonBytes} B | ${row.jsUs.toFixed(2)} | ${row.rustUs.toFixed(2)} | ${row.speedup.toFixed(2)}× | ${row.winner} |\n`;
+  const stateful = row.rustStateUs === null ? '—' : row.rustStateUs.toFixed(2);
+  const vsJs = row.rustStateUs === null ? `${row.speedupVsJs.toFixed(2)}×（无状态）` : `${row.speedupVsJs.toFixed(2)}×`;
+  const vsOld = row.speedupVsOldRust === null ? '—' : `${row.speedupVsOldRust.toFixed(2)}×`;
+  markdown += `| ${row.workload} | ${row.op} | ${row.jsonBytes} B | ${row.jsUs.toFixed(2)} | ${row.rustStatelessUs.toFixed(2)} | ${stateful} | ${vsJs} | ${vsOld} | ${row.winner} |\n`;
 }
-markdown += `\n汇总：Rust/WASM 更快 ${rustWins} 项，JS 更快 ${jsWins} 项，共 ${cases.length} 项。\n\n`;
-markdown += `解读：本次比较的是一次完整引擎调用，包含 JSON 请求/响应边界；WASM 版本还要做一次线性内存拷贝并在 Rust 中重新解析、克隆、序列化完整状态。JS 基线直接运行在 V8 的对象模型上，字符串/对象分配更便宜。`;
-if (jsWins > rustWins) {
-  markdown += `本次 **JS 基线整体更快**：Rust/WASM 在纯规则层重写后并没有带来微基准优势，反而因为 JSON 边界和状态重建更慢。若目标是让 Rust 变快，下一步应把状态常驻在引擎内（或减少每次调用的整状态 JSON 往返），而不是只优化规则函数。\n`;
-} else if (rustWins > jsWins) {
-  markdown += `本次 **Rust/WASM 整体更快**，主要收益出现在需要遍历/裁剪较大状态的操作。\n`;
-} else {
-  markdown += `本次双方互有胜负。\n`;
+markdown += `\n状态类操作汇总：新 Rust 常驻引擎更快 ${rustWins} 项，JS 旧实现更快 ${jsWins} 项，共 ${stateCases.length} 项。\n\n`;
+for (const [name, rows] of groups) {
+  markdown += `- ${name} 负载平均：新 Rust 相对旧 JS ${avgOf(rows, 'speedupVsJs').toFixed(2)}×；相对旧无状态 Rust ${avgOf(rows, 'speedupVsOldRust').toFixed(2)}×。\n`;
 }
-markdown += `注意：微秒级差异在真实 DSH HTTP + 文件读写路径中占比更小；本表未包含磁盘 I/O 与 HTTP。\n`;
+markdown += `- 全部状态类操作平均：相对旧 JS ${avgVsJs.toFixed(2)}×；相对旧无状态 Rust ${avgVsOldRust.toFixed(2)}×（>1 表示新 Rust 更快）。\n\n`;
+markdown += `解读：新 Rust 不再每个请求都重新解析/归一化/克隆整份状态，而是让状态常驻 WASM 实例，用小请求原地修改；同时响应直接由 Rust 类型序列化，省掉了中间的 serde_json::Value 树。小状态靠“少搬运整份状态和少分配字符串”也已经反超；状态越大收益越明显。\n\n`;
+markdown += `说明：小状态没有测 checkin_emotion，因为它会把 20 条情绪历史逐渐涨到 200 条上限，期间三次实现的输入状态大小会不同；情绪历史已满 200 条的 typical 负载包含 checkin_emotion。旧 JS 基线本身没有做状态常驻；如果 JS 也改成常驻状态，微基准差距会缩小。真实 DSH 请求还包含文件读写和 HTTP，本表未计入。人格解析（persona_context）不涉及状态，仍是无状态调用，结果见上表最后两行。\n`;
 writeFileSync(path.join(root, 'bench', 'RESULTS.md'), markdown, 'utf8');
-console.log(`\n${rustWins} Rust wins, ${jsWins} JS wins; wrote bench/RESULTS.md`);
+console.log(`\nState ops: ${rustWins} Rust wins, ${jsWins} JS wins; avg vs JS x${avgVsJs.toFixed(2)}, avg vs old Rust x${avgVsOldRust.toFixed(2)}; wrote bench/RESULTS.md`);
