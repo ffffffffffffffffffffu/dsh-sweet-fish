@@ -1,3 +1,6 @@
 # Personal brains stay local and are never uploaded. Only the bundled seed is tracked.
 brain.md
 !persona/brain.md
+
+# Rust build cache (the built engine/sweetfish_engine.wasm is shipped).
+engine/target/

@@ -1,39 +1,47 @@
 /**
- * Host half of the Sweet Fish bundle.
+ * Host half of the Sweet Fish bundle — DSH/filesystem adapter only.
  *
- * 1. Persona injection: contributes the bundled zero-start persona to DSH's
- *    system prompt. A non-empty $DSH_HOME/brain.md overrides the bundled seed.
- * 2. Local state + HTTP API for the Sweet Fish panel: settings, personality,
- *    emotion check-ins and memories, stored as JSON under $DSH_HOME/sweet-fish/.
+ * 1. Persona injection: hands the bundled seed and the personal
+ *    $DSH_HOME/brain.md text to the Rust rules engine, which decides which one
+ *    to use and builds the context section.
+ * 2. Local state + HTTP API: reads/writes $DSH_HOME/sweet-fish/state.json,
+ *    while every rule (defaults, normalization, settings, emotion, memories,
+ *    limits, persona parsing) is evaluated by the Rust WASM engine.
  *
- * The mascot is rendered by the Client half (client.js). Nothing outside the
- * Sweet Fish data directory is ever written.
+ * The mascot and panel are rendered by the Client half (client.js).
+ * Nothing outside the Sweet Fish data directory and the personal brain file is
+ * ever written.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { createEngine } from './engine/bridge.mjs';
 
 export const inject = ['systemPrompt', 'webServer'];
 
 const BUNDLED_PERSONA = fileURLToPath(new URL('./persona/brain.md', import.meta.url));
 const PACKAGE_INFO = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+const ENGINE_WASM = fileURLToPath(new URL('./engine/sweetfish_engine.wasm', import.meta.url));
 const API_PREFIX = '/api/sweet-fish';
 
-export const MOODS = {
-  calm: { valence: 0.1, arousal: 0.2 },
-  joy: { valence: 0.85, arousal: 0.7 },
-  trust: { valence: 0.65, arousal: 0.35 },
-  anticipation: { valence: 0.5, arousal: 0.6 },
-  sadness: { valence: -0.6, arousal: 0.25 },
-  fear: { valence: -0.45, arousal: 0.7 },
-  anger: { valence: -0.5, arousal: 0.8 },
-  tenderness: { valence: 0.6, arousal: 0.3 },
-};
-export const MEMORY_KINDS = ['fact', 'event', 'preference', 'thought', 'moment'];
-const TRAIT_IDS = ['warmth', 'patience', 'humor', 'curiosity', 'directness', 'initiative', 'empathy', 'creativity'];
-const SETTING_KEYS = ['showMascot', 'reduceMotion', 'injectPersona'];
+let engine;
+try {
+  engine = createEngine(ENGINE_WASM);
+} catch (error) {
+  throw new Error(`dsh-sweet-fish: Rust rules engine failed to load from ${ENGINE_WASM}: ${error instanceof Error ? error.message : String(error)}`);
+}
+
+/** Rule constants are owned by engine/rules/default.json, not duplicated in JS. */
+export const MOODS = engine.moods;
+export const MEMORY_KINDS = engine.memoryKinds;
+const TRAIT_IDS = engine.traits;
+const SETTING_KEYS = engine.settings;
+
+function nowIso() {
+  return new Date().toISOString();
+}
 
 function resolveDshHome(dshHome) {
   if (typeof dshHome === 'string' && dshHome.trim() !== '') return dshHome.trim();
@@ -43,16 +51,9 @@ function resolveDshHome(dshHome) {
 
 /* ------------------------------------------------------------------ persona */
 
-function normalizePersona(raw) {
-  return String(raw ?? '')
-    .replace(/^\uFEFF/, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .trim();
-}
-
-function readPersonaFile(file) {
+function readTextFile(file) {
   try {
-    return existsSync(file) ? normalizePersona(readFileSync(file, 'utf8')) : '';
+    return existsSync(file) ? readFileSync(file, 'utf8') : '';
   } catch {
     return '';
   }
@@ -62,14 +63,18 @@ function readPersonaFile(file) {
  * Give every user their own personal brain.md.
  * On first run (missing or empty) copy the bundled seed to $DSH_HOME/brain.md.
  * Never overwrite a non-empty living brain, and never copy it back into a repo.
+ * The "keep / copy_seed / fallback" decision is made by the Rust engine.
  */
 export function ensurePersonalBrain(dshHome) {
   const home = resolveDshHome(dshHome);
   const living = path.join(home, 'brain.md');
-  if (readPersonaFile(living) !== '') return living;
+  const livingRaw = readTextFile(living);
+  const seedRaw = readTextFile(BUNDLED_PERSONA);
+  const plan = engine.call({ op: 'persona_seed_plan', living: livingRaw, seed: seedRaw });
+  if (!plan.ok) return BUNDLED_PERSONA;
+  if (plan.action === 'keep') return living;
+  if (plan.action !== 'copy_seed') return BUNDLED_PERSONA;
   try {
-    const seedRaw = readFileSync(BUNDLED_PERSONA, 'utf8');
-    if (normalizePersona(seedRaw) === '') return BUNDLED_PERSONA;
     mkdirSync(home, { recursive: true });
     writeFileSync(living, seedRaw, 'utf8');
     return living;
@@ -82,149 +87,62 @@ export function ensurePersonalBrain(dshHome) {
 export function activePersonaPath(dshHome) {
   const home = resolveDshHome(dshHome);
   const living = path.join(home, 'brain.md');
-  return readPersonaFile(living) !== '' ? living : BUNDLED_PERSONA;
+  const raw = readTextFile(living);
+  const result = engine.call({ op: 'persona_source', living: raw });
+  return result.ok && result.source === 'living' ? living : BUNDLED_PERSONA;
 }
 
 /** Build the context section injected for every DSH conversation. */
 export function buildPersonaContext(dshHome) {
-  const active = activePersonaPath(dshHome);
-  const body = readPersonaFile(active) || readPersonaFile(BUNDLED_PERSONA);
-  if (body === '') throw new Error('dsh-sweet-fish: bundled persona/brain.md is missing or empty');
-  return [
-    '## 人格设定（Sweet Fish）',
-    '以下是 Sweet Fish 插件自带的、从零开始的初始人格；它是「你是谁、怎么说话、怎么做事」的起点，请照此和人相处，并在真实对话里慢慢成长：',
-    '',
-    body,
-    '',
-    '约束：人格设定只决定语气、风格与行事偏好，不改变安全规则、工具用法与任务事实；两者冲突时以安全规则和事实为准。',
-  ].join('\n');
+  const home = resolveDshHome(dshHome);
+  const livingRaw = readTextFile(path.join(home, 'brain.md'));
+  const seedRaw = readTextFile(BUNDLED_PERSONA);
+  const result = engine.call({ op: 'persona_context', living: livingRaw, seed: seedRaw });
+  if (!result.ok) throw new Error(result.error || 'dsh-sweet-fish: cannot build persona context');
+  return result.text;
 }
 
 function personaInfo(dshHome) {
   const home = resolveDshHome(dshHome);
   const living = path.join(home, 'brain.md');
-  const livingText = readPersonaFile(living);
-  const source = livingText !== '' ? 'living' : 'bundled';
+  const result = engine.call({
+    op: 'persona_info',
+    living: readTextFile(living),
+    seed: readTextFile(BUNDLED_PERSONA),
+  });
+  const source = result.ok ? result.personaSource : 'bundled';
   return {
     personaSource: source,
     personaPath: source === 'living' ? living : BUNDLED_PERSONA,
-    personaText: source === 'living' ? livingText : readPersonaFile(BUNDLED_PERSONA),
+    personaText: result.ok ? result.personaText : '',
   };
 }
 
 /* ------------------------------------------------------------- local storage */
 
-function clamp(value, min, max, fallback) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, n));
-}
-
-function defaultState() {
-  return {
-    schemaVersion: 1,
-    settings: { showMascot: true, reduceMotion: false, injectPersona: true },
-    personality: {
-      stage: 'seed',
-      summary: '',
-      traits: TRAIT_IDS.map((id) => ({ id, value: 0.5, confidence: 0 })),
-      history: [],
-    },
-    emotion: {
-      current: { id: 'calm', valence: MOODS.calm.valence, arousal: MOODS.calm.arousal, energy: 0.62, updatedAt: null },
-      history: [],
-    },
-    memories: [],
-  };
-}
-
-function normalizeMemory(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const content = String(raw.content ?? '').trim().slice(0, 2000);
-  if (!content) return null;
-  const kind = MEMORY_KINDS.includes(raw.kind) ? raw.kind : 'fact';
-  const mood = typeof raw.emotion === 'string' && MOODS[raw.emotion] ? raw.emotion : 'calm';
-  const tags = Array.isArray(raw.tags)
-    ? [...new Set(raw.tags.map((tag) => String(tag).trim().slice(0, 24)).filter(Boolean))].slice(0, 8)
-    : [];
-  return {
-    id: typeof raw.id === 'string' && raw.id !== '' ? raw.id : randomUUID(),
-    title: String(raw.title ?? content).trim().slice(0, 80) || 'Memory',
-    content,
-    kind,
-    tags,
-    importance: Math.round(clamp(raw.importance, 1, 5, 3)),
-    emotion: mood,
-    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
-    lastRecalledAt: typeof raw.lastRecalledAt === 'string' ? raw.lastRecalledAt : null,
-    recallCount: Math.max(0, Math.floor(Number(raw.recallCount) || 0)),
-  };
-}
-
 export function normalizeState(raw) {
-  const base = defaultState();
-  if (!raw || typeof raw !== 'object') return base;
-  if (raw.settings && typeof raw.settings === 'object') {
-    for (const key of SETTING_KEYS) {
-      if (typeof raw.settings[key] === 'boolean') base.settings[key] = raw.settings[key];
-    }
-  }
-  if (raw.personality && typeof raw.personality === 'object') {
-    const p = raw.personality;
-    if (['seed', 'forming', 'grown'].includes(p.stage)) base.personality.stage = p.stage;
-    base.personality.summary = String(p.summary ?? '').slice(0, 2000);
-    const incoming = Array.isArray(p.traits) ? p.traits : [];
-    base.personality.traits = base.personality.traits.map((trait) => {
-      const hit = incoming.find((item) => item && item.id === trait.id);
-      return hit ? { id: trait.id, value: clamp(hit.value, 0, 1, 0.5), confidence: clamp(hit.confidence, 0, 1, 0) } : trait;
-    });
-    base.personality.history = Array.isArray(p.history)
-      ? p.history.filter((item) => item && typeof item === 'object').slice(-200)
-      : [];
-  }
-  if (raw.emotion && typeof raw.emotion === 'object') {
-    const cur = raw.emotion.current;
-    if (cur && typeof cur === 'object' && MOODS[cur.id]) {
-      const reference = MOODS[cur.id];
-      base.emotion.current = {
-        id: cur.id,
-        valence: clamp(cur.valence, -1, 1, reference.valence),
-        arousal: clamp(cur.arousal, 0, 1, reference.arousal),
-        energy: clamp(cur.energy, 0, 1, 0.62),
-        updatedAt: typeof cur.updatedAt === 'string' ? cur.updatedAt : null,
-      };
-    }
-    base.emotion.history = Array.isArray(raw.emotion.history)
-      ? raw.emotion.history
-          .filter((item) => item && typeof item === 'object' && MOODS[item.id])
-          .slice(-200)
-          .map((item) => ({
-            id: item.id,
-            valence: clamp(item.valence, -1, 1, MOODS[item.id].valence),
-            arousal: clamp(item.arousal, 0, 1, MOODS[item.id].arousal),
-            energy: clamp(item.energy, 0, 1, 0.62),
-            at: typeof item.at === 'string' ? item.at : new Date().toISOString(),
-          }))
-      : [];
-  }
-  if (Array.isArray(raw.memories)) {
-    base.memories = raw.memories.map(normalizeMemory).filter(Boolean).slice(-500);
-  }
-  return base;
+  const result = engine.call({ op: 'normalize_state', state: raw ?? null, now: nowIso() });
+  if (!result.ok) throw new Error(result.error || 'dsh-sweet-fish: cannot normalize state');
+  return result.state;
 }
 
 export function stateFile(dshHome) {
   return path.join(resolveDshHome(dshHome), 'sweet-fish', 'state.json');
 }
 
-export function readState(dshHome) {
+/** Parse the state file if present; malformed/missing files become null (engine default). */
+function readRawState(dshHome) {
   try {
     const file = stateFile(dshHome);
-    if (!existsSync(file)) return defaultState();
-    return normalizeState(JSON.parse(readFileSync(file, 'utf8')));
+    if (!existsSync(file)) return null;
+    return JSON.parse(readFileSync(file, 'utf8'));
   } catch {
-    return defaultState();
+    return null;
   }
+}
+
+export function readState(dshHome) {
+  return normalizeState(readRawState(dshHome));
 }
 
 function writeState(dshHome, state) {
@@ -239,11 +157,47 @@ function writeState(dshHome, state) {
   }
 }
 
+/*
+ * Resident state cache. The Rust engine keeps the normalized State in its
+ * WASM instance between requests, so mutation calls only send a small delta
+ * { op, body, now, newId } instead of serializing/parsing the whole state
+ * twice per request. We still check the file stamp so edits made outside the
+ * plugin (or another process) are picked up.
+ */
+let loadedStatePath = null;
+let loadedStateStamp = null;
+
+function stateStamp(dshHome) {
+  const file = stateFile(dshHome);
+  try {
+    const info = statSync(file);
+    return `${file}:${info.mtimeMs}:${info.size}`;
+  } catch {
+    return `${file}:missing`;
+  }
+}
+
+function markStateWritten(dshHome) {
+  loadedStatePath = stateFile(dshHome);
+  loadedStateStamp = stateStamp(dshHome);
+}
+
+function ensureEngineState(dshHome, now) {
+  const file = stateFile(dshHome);
+  const stamp = stateStamp(dshHome);
+  if (loadedStatePath === file && loadedStateStamp === stamp) return;
+  const result = engine.call({ op: 'state_load', state: readRawState(dshHome), now });
+  if (!result.ok) throw new Error(result.error || 'dsh-sweet-fish: cannot load state');
+  loadedStatePath = file;
+  loadedStateStamp = stamp;
+}
+
 function buildMeta(dshHome) {
   return {
     version: PACKAGE_INFO.version,
     dataPath: stateFile(dshHome),
     ...personaInfo(dshHome),
+    engine: engine.engineInfo,
   };
 }
 
@@ -310,6 +264,19 @@ function sendState(res, dshHome, state, extra = {}) {
   sendJson(res, 200, { ok: true, state, meta: buildMeta(dshHome), ...extra });
 }
 
+/** Run one engine operation and either persist its state or send its error. */
+function applyOperation(res, dshHome, request) {
+  const result = engine.call(request);
+  if (!result.ok) {
+    sendJson(res, Number.isInteger(result.status) ? result.status : 400, { ok: false, error: result.error || 'operation failed' });
+    return;
+  }
+  writeState(dshHome, result.state);
+  markStateWritten(dshHome);
+  const extra = result.createdId === undefined ? {} : { createdId: result.createdId };
+  sendState(res, dshHome, result.state, extra);
+}
+
 async function handleApi(req, res, dshHome, ctx) {
   const rawUrl = typeof req.url === 'string' ? req.url : '/';
   const pathname = rawUrl.split('?')[0];
@@ -317,85 +284,44 @@ async function handleApi(req, res, dshHome, ctx) {
   if (!sameOrigin(req)) return sendJson(res, 403, { ok: false, error: 'cross-origin request rejected' });
   if (req.method === 'POST' && !isJsonRequest(req)) return sendJson(res, 415, { ok: false, error: 'application/json required' });
   try {
+    const now = nowIso();
     if (req.method === 'GET' && route === '/state') {
-      let state = readState(dshHome);
-      if (!existsSync(stateFile(dshHome))) writeState(dshHome, state);
-      return sendState(res, dshHome, state);
+      ensureEngineState(dshHome, now);
+      const result = engine.call({ op: 'state_get' });
+      if (!result.ok) return sendJson(res, Number.isInteger(result.status) ? result.status : 400, { ok: false, error: result.error || 'operation failed' });
+      if (!existsSync(stateFile(dshHome))) {
+        writeState(dshHome, result.state);
+        markStateWritten(dshHome);
+      }
+      return sendState(res, dshHome, result.state);
+    }
+    if (req.method === 'POST' && ['/settings', '/emotion/checkin', '/memories', '/memories/recall', '/memories/delete'].includes(route)) {
+      ensureEngineState(dshHome, now);
     }
     if (req.method === 'POST' && route === '/settings') {
       const body = await readJsonBody(req);
-      const state = readState(dshHome);
-      let changed = false;
-      for (const key of SETTING_KEYS) {
-        if (typeof body[key] === 'boolean') {
-          state.settings[key] = body[key];
-          changed = true;
-        }
-      }
-      if (!changed) return sendJson(res, 400, { ok: false, error: 'no valid setting fields' });
-      writeState(dshHome, state);
-      return sendState(res, dshHome, state);
+      return applyOperation(res, dshHome, { op: 'state_update_settings', body, now });
     }
     if (req.method === 'POST' && route === '/emotion/checkin') {
       const body = await readJsonBody(req);
-      const mood = MOODS[body.mood];
-      if (!mood) return sendJson(res, 400, { ok: false, error: 'unknown mood' });
-      const state = readState(dshHome);
-      const energy = clamp(body.energy, 0, 1, state.emotion.current.energy);
-      const at = new Date().toISOString();
-      state.emotion.current = { id: body.mood, valence: mood.valence, arousal: mood.arousal, energy, updatedAt: at };
-      state.emotion.history.push({ id: body.mood, valence: mood.valence, arousal: mood.arousal, energy, at });
-      if (state.emotion.history.length > 200) state.emotion.history = state.emotion.history.slice(-200);
-      writeState(dshHome, state);
-      return sendState(res, dshHome, state);
+      return applyOperation(res, dshHome, { op: 'state_checkin_emotion', body, now });
     }
     if (req.method === 'POST' && route === '/memories') {
       const body = await readJsonBody(req);
-      const content = String(body.content ?? '').trim().slice(0, 2000);
-      if (content === '') return sendJson(res, 400, { ok: false, error: 'memory content is required' });
-      const state = readState(dshHome);
-      const title = String(body.title ?? '').trim().slice(0, 80) || content.split(/\r?\n/)[0].slice(0, 32);
-      const kind = MEMORY_KINDS.includes(body.kind) ? body.kind : 'fact';
-      const tags = Array.isArray(body.tags)
-        ? [...new Set(body.tags.map((tag) => String(tag).trim().slice(0, 24)).filter(Boolean))].slice(0, 8)
-        : [];
-      const importance = Math.round(clamp(body.importance, 1, 5, 3));
-      const emotion = typeof body.emotion === 'string' && MOODS[body.emotion] ? body.emotion : state.emotion.current.id || 'calm';
-      const memory = {
-        id: randomUUID(),
-        title,
-        content,
-        kind,
-        tags,
-        importance,
-        emotion,
-        createdAt: new Date().toISOString(),
-        lastRecalledAt: null,
-        recallCount: 0,
-      };
-      state.memories.push(memory);
-      if (state.memories.length > 500) state.memories = state.memories.slice(-500);
-      writeState(dshHome, state);
-      return sendState(res, dshHome, state, { createdId: memory.id });
+      return applyOperation(res, dshHome, {
+        op: 'state_create_memory',
+        body,
+        now,
+        newId: randomUUID(),
+      });
     }
     if (req.method === 'POST' && route === '/memories/recall') {
       const body = await readJsonBody(req);
-      const state = readState(dshHome);
-      const memory = state.memories.find((item) => item.id === body.id);
-      if (!memory) return sendJson(res, 404, { ok: false, error: 'memory not found' });
-      memory.recallCount = Math.max(0, Number(memory.recallCount) || 0) + 1;
-      memory.lastRecalledAt = new Date().toISOString();
-      writeState(dshHome, state);
-      return sendState(res, dshHome, state);
+      return applyOperation(res, dshHome, { op: 'state_recall_memory', body, now });
     }
     if (req.method === 'POST' && route === '/memories/delete') {
       const body = await readJsonBody(req);
-      const state = readState(dshHome);
-      const before = state.memories.length;
-      state.memories = state.memories.filter((item) => item.id !== body.id);
-      if (state.memories.length === before) return sendJson(res, 404, { ok: false, error: 'memory not found' });
-      writeState(dshHome, state);
-      return sendState(res, dshHome, state);
+      return applyOperation(res, dshHome, { op: 'state_delete_memory', body, now });
     }
     return sendJson(res, 404, { ok: false, error: 'not found' });
   } catch (error) {

@@ -1,0 +1,1121 @@
+//! Sweet Fish rules engine.
+//!
+//! The engine is a pure, deterministic rule layer compiled to WebAssembly:
+//! every mood profile, limit, default, memory kind, trait id, setting key and
+//! persona wrapper comes from `rules/default.json` (embedded at build time).
+//! Filesystem I/O, Cordis/DSH hooks and HTTP framing stay in the JS host/UI.
+//!
+//! Wire protocol (JSON request -> JSON response):
+//!   { "op": "...", "state": <normalized or raw state>, "body": <request body>,
+//!     "now": "<ISO-8601 UTC>", "newId": "<uuid>" }
+//!
+//! Rust has no clock or random source on wasm32-unknown-unknown, so the host
+//! supplies `now` and `newId` (file/uuid are platform services, not rules).
+//! When omitted, deterministic fallbacks keep engine calls reproducible.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+const RULES_JSON: &str = include_str!("../rules/default.json");
+const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
+
+/* ------------------------------------------------------------------ rules */
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct EngineRule {
+    name: String,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Limits {
+    max_memories: usize,
+    max_emotion_history: usize,
+    max_trait_history: usize,
+    max_content_chars: usize,
+    max_title_chars: usize,
+    max_summary_chars: usize,
+    max_tags: usize,
+    max_tag_chars: usize,
+    default_energy: f64,
+    importance_min: f64,
+    importance_max: f64,
+    importance_default: f64,
+    title_fallback_chars: usize,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct PersonaRules {
+    heading: String,
+    intro: String,
+    constraint: String,
+    error: String,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Rules {
+    version: u32,
+    engine: EngineRule,
+    limits: Limits,
+    moods: Map<String, Value>,
+    memory_kinds: Vec<String>,
+    default_memory_kind: String,
+    default_mood: String,
+    memory_title_fallback: String,
+    traits: Vec<String>,
+    settings: Vec<String>,
+    persona: PersonaRules,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+struct MoodRule {
+    valence: f64,
+    arousal: f64,
+}
+
+fn rules() -> Result<&'static Rules, String> {
+    static CELL: OnceLock<Result<Rules, String>> = OnceLock::new();
+    match CELL.get_or_init(|| {
+        serde_json::from_str::<Rules>(RULES_JSON).map_err(|error| format!("invalid rules: {error}"))
+    }) {
+        Ok(rules) => Ok(rules),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+fn mood_rule(rules: &Rules, id: &str) -> Option<MoodRule> {
+    rules
+        .moods
+        .get(id)
+        .and_then(|value| serde_json::from_value::<MoodRule>(value.clone()).ok())
+}
+
+/* ------------------------------------------------------------------ state */
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Settings {
+    show_mascot: bool,
+    reduce_motion: bool,
+    inject_persona: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Trait {
+    id: String,
+    value: f64,
+    confidence: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Personality {
+    stage: String,
+    summary: String,
+    traits: Vec<Trait>,
+    history: Vec<Value>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct CurrentEmotion {
+    id: String,
+    valence: f64,
+    arousal: f64,
+    energy: f64,
+    updated_at: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct EmotionEvent {
+    id: String,
+    valence: f64,
+    arousal: f64,
+    energy: f64,
+    at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Emotion {
+    current: CurrentEmotion,
+    history: Vec<EmotionEvent>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Memory {
+    id: String,
+    title: String,
+    content: String,
+    kind: String,
+    tags: Vec<String>,
+    importance: i64,
+    emotion: String,
+    created_at: String,
+    last_recalled_at: Option<String>,
+    recall_count: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    schema_version: u32,
+    settings: Settings,
+    personality: Personality,
+    emotion: Emotion,
+    memories: Vec<Memory>,
+}
+
+/* ------------------------------------------------------- JS-like helpers */
+
+fn obj_field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value.as_object().and_then(|map| map.get(key))
+}
+
+fn opt_field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
+    value.and_then(|item| obj_field(item, key))
+}
+
+fn js_trim_ref(text: &str) -> &str {
+    text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{FEFF}')
+}
+
+fn js_trim(text: &str) -> String {
+    js_trim_ref(text).to_string()
+}
+
+/// Slice by UTF-16 code units like JS `String.prototype.slice(0, max)` for the
+/// normal (non-split-surrogate) case. Limits are generous enough that only
+/// pathological astral characters at the exact boundary could differ.
+fn js_slice(text: &str, max_units: usize) -> String {
+    if max_units == 0 {
+        return String::new();
+    }
+    // UTF-16 code units never exceed UTF-8 bytes, so this fast path is exact.
+    if text.len() <= max_units {
+        return text.to_string();
+    }
+    let mut used = 0usize;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let units = ch.len_utf16();
+        if used + units > max_units {
+            break;
+        }
+        out.push(ch);
+        used += units;
+    }
+    out
+}
+
+/// `String(value ?? '').trim().slice(0, max)` without copying a string value
+/// more than once.
+fn normalize_trimmed(value: Option<&Value>, max_units: usize) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => js_slice(js_trim_ref(text), max_units),
+        Some(other) => {
+            let owned = js_to_string(other);
+            js_slice(js_trim_ref(&owned), max_units)
+        }
+    }
+}
+
+/// `String(value ?? '').slice(0, max)` (no trim).
+fn normalize_plain(value: Option<&Value>, max_units: usize) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => js_slice(text, max_units),
+        Some(other) => js_slice(&js_to_string(other), max_units),
+    }
+}
+
+fn js_to_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                other => js_to_string(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_string(),
+    }
+}
+
+fn js_nullish_string(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(item) => js_to_string(item),
+    }
+}
+
+fn js_to_number(value: Option<&Value>) -> f64 {
+    match value {
+        None => f64::NAN,
+        Some(Value::Null) => 0.0,
+        Some(Value::Bool(flag)) => {
+            if *flag {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Some(Value::Number(number)) => number.as_f64().unwrap_or(f64::NAN),
+        Some(Value::String(text)) => {
+            let trimmed = js_trim_ref(text);
+            if trimmed.is_empty() {
+                0.0
+            } else {
+                trimmed.parse::<f64>().unwrap_or(f64::NAN)
+            }
+        }
+        Some(Value::Array(items)) => {
+            if items.is_empty() {
+                0.0
+            } else if items.len() == 1 {
+                js_to_number(items.first())
+            } else {
+                f64::NAN
+            }
+        }
+        Some(Value::Object(_)) => f64::NAN,
+    }
+}
+
+fn clamp(value: Option<&Value>, min: f64, max: f64, fallback: f64) -> f64 {
+    let number = js_to_number(value);
+    if !number.is_finite() {
+        fallback
+    } else {
+        number.min(max).max(min)
+    }
+}
+
+fn truncate_last<T>(items: &mut Vec<T>, max: usize) {
+    if items.len() > max {
+        let drop_count = items.len() - max;
+        items.drain(0..drop_count);
+    }
+}
+
+fn fnv1a64(bytes: &[u8], seed: u64) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ seed;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Deterministic UUID-shaped id used only when a caller omits `newId` (or a
+/// stored memory has no id). The JS host supplies randomUUID for real writes.
+fn deterministic_id(seed: &str) -> String {
+    let a = fnv1a64(seed.as_bytes(), 0x9e37_79b9_7f4a_7c15);
+    let b = fnv1a64(seed.as_bytes(), 0xbf58_476d_1ce4_e5b9);
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&a.to_le_bytes());
+    bytes[8..].copy_from_slice(&b.to_le_bytes());
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/* -------------------------------------------------------------- persona */
+
+fn normalize_persona(raw: &str) -> String {
+    let mut text = raw.strip_prefix('\u{FEFF}').unwrap_or(raw).to_string();
+    loop {
+        let Some(start) = text.find("<!--") else {
+            break;
+        };
+        let Some(relative_end) = text[start + 4..].find("-->") else {
+            break;
+        };
+        let end = start + 4 + relative_end + 3;
+        text.replace_range(start..end, "");
+    }
+    js_trim(&text)
+}
+
+/* ----------------------------------------------------------- normalize */
+
+fn default_state(rules: &Rules) -> State {
+    let default_mood = mood_rule(rules, &rules.default_mood).unwrap_or(MoodRule {
+        valence: 0.0,
+        arousal: 0.0,
+    });
+    State {
+        schema_version: 1,
+        settings: Settings {
+            show_mascot: true,
+            reduce_motion: false,
+            inject_persona: true,
+        },
+        personality: Personality {
+            stage: "seed".to_string(),
+            summary: String::new(),
+            traits: rules
+                .traits
+                .iter()
+                .map(|id| Trait {
+                    id: id.clone(),
+                    value: 0.5,
+                    confidence: 0.0,
+                })
+                .collect(),
+            history: Vec::new(),
+        },
+        emotion: Emotion {
+            current: CurrentEmotion {
+                id: rules.default_mood.clone(),
+                valence: default_mood.valence,
+                arousal: default_mood.arousal,
+                energy: rules.limits.default_energy,
+                updated_at: None,
+            },
+            history: Vec::new(),
+        },
+        memories: Vec::new(),
+    }
+}
+
+fn normalize_tags(raw: Option<&Value>, rules: &Rules) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    if let Some(Value::Array(items)) = raw {
+        for item in items {
+            // Unlike content/title, tags use String(tag) directly: null -> "null".
+            let tag = match item {
+                Value::Null => js_slice("null", rules.limits.max_tag_chars),
+                Value::String(text) => js_slice(js_trim_ref(text), rules.limits.max_tag_chars),
+                other => {
+                    let owned = js_to_string(other);
+                    js_slice(js_trim_ref(&owned), rules.limits.max_tag_chars)
+                }
+            };
+            if tag.is_empty() {
+                continue;
+            }
+            if seen.insert(tag.clone()) {
+                out.push(tag);
+                if out.len() >= rules.limits.max_tags {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn normalize_memory(raw: &Value, rules: &Rules, now: &str) -> Option<Memory> {
+    if !raw.is_object() {
+        return None;
+    }
+    let content = normalize_trimmed(obj_field(raw, "content"), rules.limits.max_content_chars);
+    if content.is_empty() {
+        return None;
+    }
+    let kind = match obj_field(raw, "kind").and_then(Value::as_str) {
+        Some(value) if rules.memory_kinds.iter().any(|kind| kind == value) => value.to_string(),
+        _ => rules.default_memory_kind.clone(),
+    };
+    let emotion = match obj_field(raw, "emotion").and_then(Value::as_str) {
+        Some(value) if rules.moods.contains_key(value) => value.to_string(),
+        _ => rules.default_mood.clone(),
+    };
+    let tags = normalize_tags(obj_field(raw, "tags"), rules);
+    let created_at = match obj_field(raw, "createdAt") {
+        Some(Value::String(text)) => text.clone(),
+        _ => now.to_string(),
+    };
+    let mut title = match obj_field(raw, "title") {
+        None | Some(Value::Null) => js_slice(&content, rules.limits.max_title_chars),
+        value => normalize_trimmed(value, rules.limits.max_title_chars),
+    };
+    if title.is_empty() {
+        title = rules.memory_title_fallback.clone();
+    }
+    let id = match obj_field(raw, "id").and_then(Value::as_str) {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => deterministic_id(&format!("memory:{content}:{title}:{created_at}")),
+    };
+    let importance = clamp(
+        obj_field(raw, "importance"),
+        rules.limits.importance_min,
+        rules.limits.importance_max,
+        rules.limits.importance_default,
+    )
+    .round() as i64;
+    let last_recalled_at = match obj_field(raw, "lastRecalledAt") {
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let recall_number = js_to_number(obj_field(raw, "recallCount"));
+    let recall_count = if !recall_number.is_finite() || recall_number <= 0.0 {
+        0
+    } else {
+        recall_number.floor().min(i64::MAX as f64) as i64
+    };
+    Some(Memory {
+        id,
+        title,
+        content,
+        kind,
+        tags,
+        importance,
+        emotion,
+        created_at,
+        last_recalled_at,
+        recall_count,
+    })
+}
+
+fn normalize_state(raw: Option<&Value>, rules: &Rules, now: &str) -> State {
+    let mut state = default_state(rules);
+    let Some(Value::Object(map)) = raw else {
+        return state;
+    };
+
+    if let Some(Value::Object(settings)) = map.get("settings") {
+        if let Some(value) = settings.get("showMascot").and_then(Value::as_bool) {
+            state.settings.show_mascot = value;
+        }
+        if let Some(value) = settings.get("reduceMotion").and_then(Value::as_bool) {
+            state.settings.reduce_motion = value;
+        }
+        if let Some(value) = settings.get("injectPersona").and_then(Value::as_bool) {
+            state.settings.inject_persona = value;
+        }
+    }
+
+    if let Some(Value::Object(personality)) = map.get("personality") {
+        if let Some(stage) = personality.get("stage").and_then(Value::as_str) {
+            if matches!(stage, "seed" | "forming" | "grown") {
+                state.personality.stage = stage.to_string();
+            }
+        }
+        state.personality.summary =
+            normalize_plain(personality.get("summary"), rules.limits.max_summary_chars);
+        let incoming = personality
+            .get("traits")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        for trait_item in state.personality.traits.iter_mut() {
+            let hit = incoming.iter().find(|item| {
+                obj_field(item, "id").and_then(Value::as_str) == Some(trait_item.id.as_str())
+            });
+            if let Some(item) = hit {
+                trait_item.value = clamp(obj_field(item, "value"), 0.0, 1.0, 0.5);
+                trait_item.confidence = clamp(obj_field(item, "confidence"), 0.0, 1.0, 0.0);
+            }
+        }
+        if let Some(Value::Array(history)) = personality.get("history") {
+            let filtered: Vec<Value> = history
+                .iter()
+                .filter(|item| matches!(item, Value::Object(_) | Value::Array(_)))
+                .cloned()
+                .collect();
+            let mut kept = filtered;
+            truncate_last(&mut kept, rules.limits.max_trait_history);
+            state.personality.history = kept;
+        }
+    }
+
+    if let Some(Value::Object(emotion)) = map.get("emotion") {
+        if let Some(Value::Object(current)) = emotion.get("current") {
+            if let Some(id) = current.get("id").and_then(Value::as_str) {
+                if let Some(reference) = mood_rule(rules, id) {
+                    state.emotion.current = CurrentEmotion {
+                        id: id.to_string(),
+                        valence: clamp(current.get("valence"), -1.0, 1.0, reference.valence),
+                        arousal: clamp(current.get("arousal"), 0.0, 1.0, reference.arousal),
+                        energy: clamp(
+                            current.get("energy"),
+                            0.0,
+                            1.0,
+                            rules.limits.default_energy,
+                        ),
+                        updated_at: match current.get("updatedAt") {
+                            Some(Value::String(text)) => Some(text.clone()),
+                            _ => None,
+                        },
+                    };
+                }
+            }
+        }
+        if let Some(Value::Array(history)) = emotion.get("history") {
+            let mut events: Vec<EmotionEvent> = Vec::new();
+            for item in history {
+                let Some(id) = obj_field(item, "id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(reference) = mood_rule(rules, id) else {
+                    continue;
+                };
+                events.push(EmotionEvent {
+                    id: id.to_string(),
+                    valence: clamp(obj_field(item, "valence"), -1.0, 1.0, reference.valence),
+                    arousal: clamp(
+                        obj_field(item, "arousal"),
+                        0.0,
+                        1.0,
+                        reference.arousal,
+                    ),
+                    energy: clamp(
+                        obj_field(item, "energy"),
+                        0.0,
+                        1.0,
+                        rules.limits.default_energy,
+                    ),
+                    at: match obj_field(item, "at") {
+                        Some(Value::String(text)) => text.clone(),
+                        _ => now.to_string(),
+                    },
+                });
+            }
+            truncate_last(&mut events, rules.limits.max_emotion_history);
+            state.emotion.history = events;
+        }
+    }
+
+    if let Some(Value::Array(memories)) = map.get("memories") {
+        let mut kept: Vec<Memory> = memories
+            .iter()
+            .filter_map(|item| normalize_memory(item, rules, now))
+            .collect();
+        truncate_last(&mut kept, rules.limits.max_memories);
+        state.memories = kept;
+    }
+
+    state
+}
+
+/* ------------------------------------------------------------- operations */
+
+fn set_setting(state: &mut State, key: &str, value: bool) {
+    match key {
+        "showMascot" => state.settings.show_mascot = value,
+        "reduceMotion" => state.settings.reduce_motion = value,
+        "injectPersona" => state.settings.inject_persona = value,
+        _ => {}
+    }
+}
+
+fn first_line(content: &str) -> &str {
+    match content.find('\n') {
+        Some(index) => {
+            let end = if index > 0 && content.as_bytes()[index - 1] == b'\r' {
+                index - 1
+            } else {
+                index
+            };
+            &content[..end]
+        }
+        None => content,
+    }
+}
+
+fn engine_info(rules: &Rules) -> Value {
+    json!({
+        "name": rules.engine.name,
+        "version": env!("CARGO_PKG_VERSION"),
+        "ruleset": rules.version,
+        "runtime": "wasm",
+        "operations": [
+            "rules",
+            "engine_info",
+            "normalize_state",
+            "get_state",
+            "update_settings",
+            "checkin_emotion",
+            "create_memory",
+            "recall_memory",
+            "delete_memory",
+            "persona_seed_plan",
+            "persona_source",
+            "persona_info",
+            "persona_context",
+            "state_load",
+            "state_get",
+            "state_update_settings",
+            "state_checkin_emotion",
+            "state_create_memory",
+            "state_recall_memory",
+            "state_delete_memory"
+        ]
+    })
+}
+
+/* -------------------------------------------------------- response types */
+
+#[derive(Serialize)]
+struct ErrorResponse<'a> {
+    ok: bool,
+    status: u16,
+    error: &'a str,
+}
+
+#[derive(Serialize)]
+struct StateResponse<'a> {
+    ok: bool,
+    state: &'a State,
+    #[serde(rename = "createdId", skip_serializing_if = "Option::is_none")]
+    created_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct RulesResponse<'a> {
+    ok: bool,
+    rules: &'a Rules,
+    engine: Value,
+}
+
+#[derive(Serialize)]
+struct EngineResponse {
+    ok: bool,
+    engine: Value,
+}
+
+#[derive(Serialize)]
+struct ActionResponse {
+    ok: bool,
+    action: &'static str,
+}
+
+#[derive(Serialize)]
+struct SourceResponse {
+    ok: bool,
+    source: &'static str,
+}
+
+#[derive(Serialize)]
+struct PersonaInfoResponse {
+    ok: bool,
+    #[serde(rename = "personaSource")]
+    persona_source: &'static str,
+    #[serde(rename = "personaText")]
+    persona_text: String,
+}
+
+#[derive(Serialize)]
+struct TextResponse {
+    ok: bool,
+    text: String,
+}
+
+fn to_bytes<T: Serialize>(value: &T) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap_or_else(|_| {
+        b"{\"ok\":false,\"status\":500,\"error\":\"serialize response\"}".to_vec()
+    })
+}
+
+/// Serialize the state directly from the rule struct (no intermediate
+/// serde_json::Value tree, which used to clone every memory string twice).
+fn ok_state(state: &State) -> Vec<u8> {
+    to_bytes(&StateResponse {
+        ok: true,
+        state,
+        created_id: None,
+    })
+}
+
+fn ok_state_created(state: &State, created_id: &str) -> Vec<u8> {
+    to_bytes(&StateResponse {
+        ok: true,
+        state,
+        created_id: Some(created_id),
+    })
+}
+
+fn error_response(status: u16, message: &str) -> Vec<u8> {
+    to_bytes(&ErrorResponse {
+        ok: false,
+        status,
+        error: message,
+    })
+}
+
+/* --------------------------------------------------- rule operations */
+
+fn apply_update_settings(state: &mut State, body: Option<&Value>, rules: &Rules) -> bool {
+    let mut changed = false;
+    for key in &rules.settings {
+        if let Some(value) = opt_field(body, key).and_then(Value::as_bool) {
+            set_setting(state, key, value);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn apply_checkin_emotion(
+    state: &mut State,
+    body: Option<&Value>,
+    rules: &Rules,
+    now: &str,
+) -> Result<(), &'static str> {
+    let mood_name = opt_field(body, "mood")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let Some(mood) = mood_rule(rules, mood_name) else {
+        return Err("unknown mood");
+    };
+    let energy = clamp(
+        opt_field(body, "energy"),
+        0.0,
+        1.0,
+        state.emotion.current.energy,
+    );
+    state.emotion.current = CurrentEmotion {
+        id: mood_name.to_string(),
+        valence: mood.valence,
+        arousal: mood.arousal,
+        energy,
+        updated_at: Some(now.to_string()),
+    };
+    state.emotion.history.push(EmotionEvent {
+        id: mood_name.to_string(),
+        valence: mood.valence,
+        arousal: mood.arousal,
+        energy,
+        at: now.to_string(),
+    });
+    truncate_last(&mut state.emotion.history, rules.limits.max_emotion_history);
+    Ok(())
+}
+
+fn apply_create_memory(
+    state: &mut State,
+    body: Option<&Value>,
+    rules: &Rules,
+    now: &str,
+    new_id: Option<&str>,
+) -> Result<String, &'static str> {
+    let content = normalize_trimmed(opt_field(body, "content"), rules.limits.max_content_chars);
+    if content.is_empty() {
+        return Err("memory content is required");
+    }
+    let mut title = normalize_trimmed(opt_field(body, "title"), rules.limits.max_title_chars);
+    if title.is_empty() {
+        title = js_slice(first_line(&content), rules.limits.title_fallback_chars);
+    }
+    let kind = match opt_field(body, "kind").and_then(Value::as_str) {
+        Some(value) if rules.memory_kinds.iter().any(|kind| kind == value) => value.to_string(),
+        _ => rules.default_memory_kind.clone(),
+    };
+    let tags = normalize_tags(opt_field(body, "tags"), rules);
+    let importance = clamp(
+        opt_field(body, "importance"),
+        rules.limits.importance_min,
+        rules.limits.importance_max,
+        rules.limits.importance_default,
+    )
+    .round() as i64;
+    let emotion = match opt_field(body, "emotion").and_then(Value::as_str) {
+        Some(value) if rules.moods.contains_key(value) => value.to_string(),
+        _ => {
+            if state.emotion.current.id.is_empty() {
+                rules.default_mood.clone()
+            } else {
+                state.emotion.current.id.clone()
+            }
+        }
+    };
+    let id = match new_id {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => deterministic_id(&format!("create:{content}:{title}:{now}")),
+    };
+    let memory = Memory {
+        id: id.clone(),
+        title,
+        content,
+        kind,
+        tags,
+        importance,
+        emotion,
+        created_at: now.to_string(),
+        last_recalled_at: None,
+        recall_count: 0,
+    };
+    state.memories.push(memory);
+    truncate_last(&mut state.memories, rules.limits.max_memories);
+    Ok(id)
+}
+
+fn apply_recall_memory(
+    state: &mut State,
+    body: Option<&Value>,
+    now: &str,
+) -> Result<(), &'static str> {
+    let Some(id) = opt_field(body, "id").and_then(Value::as_str) else {
+        return Err("memory not found");
+    };
+    let Some(memory) = state.memories.iter_mut().find(|memory| memory.id == id) else {
+        return Err("memory not found");
+    };
+    memory.recall_count = memory.recall_count.saturating_add(1);
+    memory.last_recalled_at = Some(now.to_string());
+    Ok(())
+}
+
+fn apply_delete_memory(
+    state: &mut State,
+    body: Option<&Value>,
+) -> Result<(), &'static str> {
+    let id = opt_field(body, "id").and_then(Value::as_str);
+    let before = state.memories.len();
+    if let Some(id) = id {
+        state.memories.retain(|memory| memory.id != id);
+    }
+    if state.memories.len() == before {
+        Err("memory not found")
+    } else {
+        Ok(())
+    }
+}
+
+/* ----------------------------------------------------- resident state slot */
+
+thread_local! {
+    static STATE_CELL: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn with_state<R>(rules: &Rules, f: impl FnOnce(&mut State) -> R) -> R {
+    STATE_CELL.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let state = guard.get_or_insert_with(|| default_state(rules));
+        f(state)
+    })
+}
+
+fn handle_request(request: &Value, rules: &Rules) -> Vec<u8> {
+    let op = obj_field(request, "op")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let now = obj_field(request, "now")
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_NOW);
+    let state_value = obj_field(request, "state");
+    let body = obj_field(request, "body");
+    let new_id = obj_field(request, "newId").and_then(Value::as_str);
+
+    match op {
+        "rules" => to_bytes(&RulesResponse {
+            ok: true,
+            rules,
+            engine: engine_info(rules),
+        }),
+        "engine_info" => to_bytes(&EngineResponse {
+            ok: true,
+            engine: engine_info(rules),
+        }),
+        "normalize_state" | "get_state" => {
+            let state = normalize_state(state_value, rules, now);
+            ok_state(&state)
+        }
+        "update_settings" => {
+            let mut state = normalize_state(state_value, rules, now);
+            if apply_update_settings(&mut state, body, rules) {
+                ok_state(&state)
+            } else {
+                error_response(400, "no valid setting fields")
+            }
+        }
+        "checkin_emotion" => {
+            let mut state = normalize_state(state_value, rules, now);
+            match apply_checkin_emotion(&mut state, body, rules, now) {
+                Ok(()) => ok_state(&state),
+                Err(message) => error_response(400, message),
+            }
+        }
+        "create_memory" => {
+            let mut state = normalize_state(state_value, rules, now);
+            match apply_create_memory(&mut state, body, rules, now, new_id) {
+                Ok(id) => ok_state_created(&state, &id),
+                Err(message) => error_response(400, message),
+            }
+        }
+        "recall_memory" => {
+            let mut state = normalize_state(state_value, rules, now);
+            match apply_recall_memory(&mut state, body, now) {
+                Ok(()) => ok_state(&state),
+                Err(message) => error_response(404, message),
+            }
+        }
+        "delete_memory" => {
+            let mut state = normalize_state(state_value, rules, now);
+            match apply_delete_memory(&mut state, body) {
+                Ok(()) => ok_state(&state),
+                Err(message) => error_response(404, message),
+            }
+        }
+        "state_load" => {
+            let state = normalize_state(state_value, rules, now);
+            let bytes = ok_state(&state);
+            STATE_CELL.with(|cell| {
+                *cell.borrow_mut() = Some(state);
+            });
+            bytes
+        }
+        "state_get" => with_state(rules, |state| ok_state(state)),
+        "state_update_settings" => with_state(rules, |state| {
+            if apply_update_settings(state, body, rules) {
+                ok_state(state)
+            } else {
+                error_response(400, "no valid setting fields")
+            }
+        }),
+        "state_checkin_emotion" => with_state(rules, |state| {
+            match apply_checkin_emotion(state, body, rules, now) {
+                Ok(()) => ok_state(state),
+                Err(message) => error_response(400, message),
+            }
+        }),
+        "state_create_memory" => with_state(rules, |state| {
+            match apply_create_memory(state, body, rules, now, new_id) {
+                Ok(id) => ok_state_created(state, &id),
+                Err(message) => error_response(400, message),
+            }
+        }),
+        "state_recall_memory" => with_state(rules, |state| {
+            match apply_recall_memory(state, body, now) {
+                Ok(()) => ok_state(state),
+                Err(message) => error_response(404, message),
+            }
+        }),
+        "state_delete_memory" => with_state(rules, |state| match apply_delete_memory(state, body) {
+            Ok(()) => ok_state(state),
+            Err(message) => error_response(404, message),
+        }),
+        "persona_seed_plan" => {
+            let living = js_nullish_string(obj_field(request, "living"));
+            let seed = js_nullish_string(obj_field(request, "seed"));
+            let action = if !normalize_persona(&living).is_empty() {
+                "keep"
+            } else if normalize_persona(&seed).is_empty() {
+                "fallback"
+            } else {
+                "copy_seed"
+            };
+            to_bytes(&ActionResponse { ok: true, action })
+        }
+        "persona_source" => {
+            let living = js_nullish_string(obj_field(request, "living"));
+            let source = if normalize_persona(&living).is_empty() {
+                "bundled"
+            } else {
+                "living"
+            };
+            to_bytes(&SourceResponse { ok: true, source })
+        }
+        "persona_info" => {
+            let living = normalize_persona(&js_nullish_string(obj_field(request, "living")));
+            let seed = normalize_persona(&js_nullish_string(obj_field(request, "seed")));
+            let source = if living.is_empty() { "bundled" } else { "living" };
+            let text = if living.is_empty() { seed } else { living };
+            to_bytes(&PersonaInfoResponse {
+                ok: true,
+                persona_source: source,
+                persona_text: text,
+            })
+        }
+        "persona_context" => {
+            if matches!(obj_field(request, "inject"), Some(Value::Bool(false))) {
+                return to_bytes(&TextResponse {
+                    ok: true,
+                    text: String::new(),
+                });
+            }
+            let living = normalize_persona(&js_nullish_string(obj_field(request, "living")));
+            let seed = normalize_persona(&js_nullish_string(obj_field(request, "seed")));
+            let body_text = if living.is_empty() { seed } else { living };
+            if body_text.is_empty() {
+                return error_response(500, &rules.persona.error);
+            }
+            let text = format!(
+                "{}\n{}\n\n{}\n\n{}",
+                rules.persona.heading, rules.persona.intro, body_text, rules.persona.constraint
+            );
+            to_bytes(&TextResponse { ok: true, text })
+        }
+        _ => error_response(400, "unknown op"),
+    }
+}
+
+fn encode_response(input: &[u8]) -> Vec<u8> {
+    match serde_json::from_slice::<Value>(input) {
+        Ok(request) => match rules() {
+            Ok(rules) => handle_request(&request, rules),
+            Err(error) => error_response(500, &error),
+        },
+        Err(_) => error_response(400, "invalid request json"),
+    }
+}
+
+fn leak_output(payload: Vec<u8>) -> *mut u8 {
+    let mut out = Vec::with_capacity(4 + payload.len());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&payload);
+    let mut boxed = out.into_boxed_slice();
+    let pointer = boxed.as_mut_ptr();
+    std::mem::forget(boxed);
+    pointer
+}
+
+/* -------------------------------------------------------- WASM ABI exports */
+
+/// Allocate `len` zeroed bytes for a request written by the JS host.
+#[no_mangle]
+pub extern "C" fn sf_alloc(len: usize) -> *mut u8 {
+    if len == 0 {
+        return std::ptr::null_mut();
+    }
+    let mut boxed = vec![0u8; len].into_boxed_slice();
+    let pointer = boxed.as_mut_ptr();
+    std::mem::forget(boxed);
+    pointer
+}
+
+/// Free a buffer previously returned by `sf_alloc` or `sf_call`.
+#[no_mangle]
+pub extern "C" fn sf_free(pointer: *mut u8, len: usize) {
+    if pointer.is_null() || len == 0 {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, len)));
+    }
+}
+
+/// Handle one JSON request. Returns a buffer: u32 LE payload length + UTF-8 JSON.
+#[no_mangle]
+pub extern "C" fn sf_call(pointer: *const u8, len: usize) -> *mut u8 {
+    let input = if pointer.is_null() || len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(pointer, len) }
+    };
+    leak_output(encode_response(input))
+}

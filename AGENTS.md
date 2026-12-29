@@ -6,8 +6,10 @@ Working agreement for AI assistants and human contributors taking over this repo
 
 A plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish stays in the bottom-right corner of the app, with a left-sidebar Sweet Fish entry and a panel (also reachable via Settings → Sweet Fish) showing settings, personality, emotion and a memory map. Clicking the standee cycles through a line of dialogue (the bubble hides itself after about 9 seconds); the "–" button at the top-right collapses her into a 56px round avatar, and clicking the avatar expands her again. The collapsed state lives in browser `localStorage` under `sweetfish.mascot.collapsed`.
 
-- Registers `sweetfish-mascot` under `shell.overlay`, a `sweetfish` page under `settings.section`, a `dsh-sweet-fish` main panel, and a `dsh-sweet-fish` row under `sidebar.panellist`. The mascot reads no session data, calls no model, and makes no network requests.
-- The host half `index.js` injects the active persona into DSH via `systemPrompt.context`, and serves the local state API at `/api/sweet-fish/*`. All rendering (mascot + panel) lives in the browser half `client.js`.
+- Registers `sweetfish-mascot` under `shell.overlay`, a `sweetfish` page under `settings.section`, a `dsh-sweet-fish` main panel, and a `dsh-sweet-fish` row under `sidebar.panellist`. The UI reads no session data, calls no model, and makes no network requests.
+- The rule layer is a **Rust engine compiled to WebAssembly** (`engine/src/lib.rs`, `engine/rules/default.json` → `engine/sweetfish_engine.wasm`), loaded in-process by `engine/bridge.mjs`. It owns defaults, normalization, settings, mood check-ins, memory CRUD/limits and persona parsing/wrapping. The host supplies `now`/`newId` because wasm32 has no system clock or random source.
+- **Resident state:** the normalized state lives inside the WASM engine between calls (`state_load`, `state_get`, `state_*` mutation ops). Runtime mutations send only `{ op, body, now, newId }`, mutate in place, and serialize straight from Rust structs; stateless ops remain for `normalizeState`, `readState` and persona parsing. The Host writes the state file after successful mutations and checks its mtime+size stamp so external edits are reloaded through `state_load`.
+- `index.js` is a thin Host adapter: it connects to DSH via `systemPrompt.context` and the local `/api/sweet-fish/*` API, does filesystem atomic writes and file-stamp checks, and passes state/persona text to the Rust engine. All rendering (mascot + panel) lives in the browser half `client.template.js` → `client.js`.
 - The supported DSH range is declared in `package.json` under `engines.dsh` (currently `^0.4.0-rc.1`).
 - Every user gets their own Sweet Fish. The package ships only the zero-start seed `persona/brain.md`. On first run, if `$DSH_HOME/brain.md` (usually `~/.dsh/brain.md`) is missing or empty, the host half copies the bundled seed there once; from then on that living personal brain is injected through `systemPrompt.context` (`sweet-fish:persona`, order 260). Never overwrite a non-empty personal brain. Only the basics are fixed (call the user 「主人」, be honest, never fabricate memories or feelings); personality grows from real conversation. The bundled seed contains no old persona, backstory or memories.
 - **A personal `brain.md` is private and must never be uploaded.** Never commit, push, upload, attach, or paste the contents of a user's `~/.dsh/brain.md` (or any personal copy) into the repository, issues, pull requests, docs, logs, screenshots, or chat output. Only the bundled seed `persona/brain.md` belongs in git. The root `.gitignore` ignores `brain.md` outside `persona/brain.md` as a safety net.
@@ -16,10 +18,12 @@ A plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish st
 
 | Path | Purpose |
 | --- | --- |
-| `index.js` | Host-half entry: seeds a missing personal `brain.md`, injects the active brain into `systemPrompt.context` (living `$DSH_HOME/brain.md` or bundled seed), and serves the state API |
+| `index.js` | Host-half DSH/filesystem adapter: seeds/reads the personal `brain.md`, injects persona context, serves `/api/sweet-fish`, keeps the WASM resident state in sync with the state file; delegates all rules to the WASM engine |
+| `engine/src/lib.rs`, `engine/Cargo.toml`, `engine/rules/default.json` | Rust rule engine source and embedded rule table |
+| `engine/sweetfish_engine.wasm`, `engine/bridge.mjs` | Built WASM artifact shipped with the plugin and the Node in-process bridge |
+| `bench/js-baseline.mjs`, `scripts/test-engine.mjs`, `scripts/bench.mjs`, `bench/RESULTS.md` | Original-JS reference for differential/fuzz tests and performance benchmark; results report |
 | `client.template.js` | Browser-half source template (mascot + left-sidebar entry + main panel + settings page) with two image placeholders |
 | `client.js` | Build output: template plus embedded image data URIs; this is what the plugin loads |
-| `index.js` (host) | Also owns local state under `$DSH_HOME/sweet-fish/state.json` and the `/api/sweet-fish` API (settings, emotion check-in, memories) |
 | `assets/standee.webp`, `assets/avatar.webp` | Standee and avatar artwork |
 | `persona/brain.md` | Bundled zero-start seed (Chinese), the only brain file that may be committed or shipped; copied once to a missing/empty `$DSH_HOME/brain.md` so every user grows their own |
 | `.gitignore` | Keeps personal `brain.md` files out of git; only `persona/brain.md` is allowed |
@@ -27,12 +31,13 @@ A plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish st
 | `cordis.patch.yml` | Bundle patch: inserts the `sweetfish-mascot` entry |
 | `icon.svg` | Plugin icon |
 | `scripts/build.mjs` | Rebuilds `client.js` from the template and assets |
+| `scripts/build-engine.mjs` | Rebuilds `engine/sweetfish_engine.wasm` from `engine/` (needs Rust + wasm32-unknown-unknown) |
 | `scripts/check.mjs` | Repository self-check |
 
 ## Hard rules (on every change)
 
 1. **Never commit directly to `main`.** Create a branch first: `git switch -c feat/<short-description>` (use `fix/` for fixes, `docs/` for docs). Commit on the branch and merge via Pull Request. Do not `git push` or commit directly to `main`.
-2. **Never commit secrets, passwords, or credentials.** No tokens, passwords, cookies, private keys, `.env`, `.npmrc`, `.netrc`, or certificates; no local paths containing credentials. This plugin is pure client-side decoration and never needs credentials. If a request starts asking for secrets, stop and double-check that we are solving the right problem. Images live only as the WebP files in `assets/` or as embedded data URIs.
+2. **Never commit secrets, passwords, or credentials.** No tokens, passwords, cookies, private keys, `.env`, `.npmrc`, `.netrc`, or certificates; no local paths containing credentials. The mascot/panel are client-side UI and the Host adapter only reads/writes local files; neither needs credentials. If a request starts asking for secrets, stop and double-check that we are solving the right problem. Images live only as the WebP files in `assets/` or as embedded data URIs.
 3. **Always run the checks after changes.** After any change (code, assets, copy, manifest), run:
 
    ```bash
@@ -47,9 +52,19 @@ A plugin for DeepSeek Harness (DSH): a chibi blue whale girl named Sweet Fish st
 
 - Edit `client.template.js`, **never edit `client.js` by hand**. After editing the template, run `node scripts/build.mjs` to regenerate `client.js`, and commit both files together.
 - New copy must be added in both Chinese and English: the `zh` / `en` dictionaries in the template, and when relevant the `meta` fields in `locale/*.json`.
+- Rule constants (moods, kinds, limits, defaults, persona wrapper copy) live in `engine/rules/default.json`, not duplicated in JS. `index.js` reads them from the WASM engine at startup.
 - Keep the module id `dsh-sweet-fish`, the slot `shell.overlay`, the entry id `sweetfish-mascot`, and `order: 60` unchanged unless the task explicitly targets the public interface.
-- Pure client-side decoration only: no session reads, no model calls, no network requests. The template currently `require`s only `react`; do not add runtime dependencies.
+- Keep the mascot/panel client-side: no session reads, no model calls, no network requests. The template currently `require`s only `react`; do not add runtime dependencies. The Host engine is local only (WASM in-process, no network).
 - Animations must respect `prefers-reduced-motion`; prefer `var(--dsw-alias-*)` theme tokens with fallback values for colors.
+
+### Changing rules or the Rust engine
+
+- Edit `engine/rules/default.json` for data/limits/defaults/persona copy, or `engine/src/lib.rs` for rule logic.
+- Rebuild with `node scripts/build-engine.mjs` (needs Rust and `rustup target add wasm32-unknown-unknown`); commit the regenerated `engine/sweetfish_engine.wasm` together with the source and `engine/Cargo.lock`.
+- Keep `bench/js-baseline.mjs` semantically equal to the old rule behavior when changing shared semantics, so `node scripts/test-engine.mjs` can catch parity bugs. If a deliberate behavior change is made, update the baseline/tests in the same change and explain it in the PR.
+- Run `node scripts/test-engine.mjs` (70 engine checks: operator cases + 1000 deterministic differential fuzz cases + 80 resident-state random sequences) and `node scripts/check.mjs` (97 checks, including WASM load, resident-state ops, host API, external state-file reload and UI smoke). Run `node scripts/bench.mjs` when changing engine internals and update `bench/RESULTS.md` if performance changed.
+- Keep resident-state error handling non-mutating: `state_*` errors must leave the cached state unchanged and must not make the Host write a file. Also preserve stateless-op parity with `bench/js-baseline.mjs`.
+- Never edit `engine/sweetfish_engine.wasm` by hand; rebuild it from `engine/`.
 
 ### Rebuilding `client.js`
 
@@ -61,7 +76,9 @@ node scripts/build.mjs
 
 ### What the self-check covers
 
-`node scripts/check.mjs` checks: manifest and exported files, `locale/*.json`, script syntax, `client.js` matching a rebuild from template and assets, secret and sensitive-file scanning, Host persona injection, the local state API (settings / emotion check-in / memory create, recall, delete, persistence), and a browser-half smoke test (module load, dictionary and slot registration, mascot render, settings-section registration).
+`node scripts/check.mjs` checks: manifest and exported files, `locale/*.json`, script syntax, the Rust/WASM engine artifact and its `engine_info`/rules/default normalization/stateful ops, `client.js` matching a rebuild from template and assets, secret and sensitive-file scanning, Host persona injection, the local state API (settings / emotion check-in / memory create, recall, delete, persistence, external state-file reload, engine meta), and a browser-half smoke test (module load, dictionary and slot registration, mascot render, settings-section registration).
+
+`node scripts/test-engine.mjs` runs the engine against `bench/js-baseline.mjs`: deterministic operator cases, 1000 seeded fuzz cases covering malformed states/limits/persona parsing/invalid inputs/memory operations, and 80 resident-state random sequences (including checks that failed ops leave the cache unchanged). `node scripts/bench.mjs` writes the Rust/WASM vs JS latency comparison to `bench/RESULTS.md` (current result: the resident-state Rust engine is faster than the old JS path on all 12 state operations, about 2.0–2.6×, and about 3.1–4.0× faster than the previous stateless Rust engine; persona parsing remains a tiny stateless call where JS is slightly faster — see the report).
 
 ### Manual verification (when practical before merge)
 

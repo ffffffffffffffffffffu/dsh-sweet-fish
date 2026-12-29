@@ -1,12 +1,15 @@
 {
   "name": "dsh-sweet-fish",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "private": true,
-  "description": "Sweet Fish: a chibi blue whale girl desktop mascot for DeepSeek Harness, with a personal zero-start brain.md, local emotions, memories and a growth panel.",
+  "description": "Sweet Fish: a chibi blue whale girl desktop mascot for DeepSeek Harness, with a personal zero-start brain.md, local emotions, memories, a growth panel and a Rust/WASM rules engine.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "check": "node scripts/check.mjs"
+    "build:engine": "node scripts/build-engine.mjs",
+    "check": "node scripts/check.mjs",
+    "test:engine": "node scripts/test-engine.mjs",
+    "bench": "node scripts/bench.mjs"
   },
   "engines": {
     "dsh": "^0.4.0-rc.1"
@@ -29,7 +32,10 @@
     "README.md",
     "persona",
     "scripts",
-    "client.template.js"
+    "client.template.js",
+    "bench/js-baseline.mjs",
+    "engine/bridge.mjs",
+    "engine/sweetfish_engine.wasm"
   ],
   "icon": "./icon.svg",
   "dsh": {
