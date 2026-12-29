@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
 import { Readable } from 'node:stream';
+import { createEngine } from '../engine/bridge.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fails = [];
@@ -73,9 +74,23 @@ check('内置人格没有继承旧设定', !['大肥鱼', '赵颖', '陆婷', '�
 check('内置人格声明不编造记忆与经历', persona.includes('不编造记忆、感受和经历'));
 
 console.log('[3/6] 脚本语法');
-for (const rel of ['index.js', 'client.template.js', 'client.js', 'scripts/build.mjs', 'scripts/check.mjs']) {
+for (const rel of ['index.js', 'client.template.js', 'client.js', 'engine/bridge.mjs', 'scripts/build.mjs', 'scripts/build-engine.mjs', 'scripts/check.mjs', 'scripts/test-engine.mjs', 'scripts/bench.mjs', 'bench/js-baseline.mjs']) {
   const r = spawnSync(process.execPath, ['--check', path.join(root, rel)], { encoding: 'utf8' });
   check(`${rel} 语法通过`, r.status === 0, (r.stderr || '').trim().split('\n').slice(0, 2).join(' '));
+}
+
+console.log('[3b/6] Rust/WASM 规则引擎');
+const wasmPath = path.join(root, 'engine', 'sweetfish_engine.wasm');
+const wasmBytes = existsSync(wasmPath) ? readFileSync(wasmPath) : Buffer.alloc(0);
+check('engine/sweetfish_engine.wasm 存在且为 WASM', wasmBytes.length > 1000 && wasmBytes[0] === 0x00 && wasmBytes[1] === 0x61 && wasmBytes[2] === 0x73 && wasmBytes[3] === 0x6d);
+let wasmEngine = null;
+try { wasmEngine = createEngine(wasmPath); check('WASM 规则引擎可加载', true); } catch (e) { check('WASM 规则引擎可加载', false, e.message); }
+if (wasmEngine) {
+  const info = wasmEngine.call({ op: 'engine_info' });
+  check('WASM 引擎返回 engine_info', info.ok === true && info.engine?.name === 'sweetfish-engine' && info.engine?.runtime === 'wasm');
+  check('规则表 moods / memoryKinds / traits / settings 非空', Object.keys(wasmEngine.moods).length === 8 && wasmEngine.memoryKinds.length === 5 && wasmEngine.traits.length === 8 && wasmEngine.settings.length === 3);
+  const norm = wasmEngine.call({ op: 'normalize_state', state: null, now: '2026-12-29T00:00:00.000Z' });
+  check('WASM 引擎归一化默认状态', norm.ok === true && norm.state.settings.showMascot === true && norm.state.personality.traits.length === 8 && norm.state.emotion.current.id === 'calm');
 }
 
 console.log('[4/6] client.js 与模板、素材一致性');
@@ -119,7 +134,7 @@ const allFiles = [];
 check('无 .env/私钥/凭据类文件', !allFiles.some((f) => forbiddenFiles.test(path.basename(f))), allFiles.filter((f) => forbiddenFiles.test(path.basename(f))).join(', '));
 let hits = 0;
 for (const rel of allFiles) {
-  if (/\.(webp|png|jpe?g|gif|ico|woff2?)$/i.test(rel)) continue;
+  if (/\.(webp|png|jpe?g|gif|ico|woff2?|wasm)$/i.test(rel)) continue;
   let text = readText(rel);
   if (rel === 'client.js') text = text.replace(/data:image\/[a-z+]+;base64,[A-Za-z0-9+/=]+/g, 'data:image/<embedded>');
   for (const [label, re] of secretPatterns) {
@@ -286,6 +301,7 @@ if (host) {
     if (apiReg && typeof apiReg.handler === 'function') {
       const initial = await callRoute('GET', '/state');
       check('API GET /state 返回初始状态', initial.status === 200 && initial.body.ok && initial.body.state.settings.showMascot === true && initial.body.state.memories.length === 0 && initial.body.state.personality.traits.every((x) => x.confidence === 0) && initial.body.meta.personaSource === 'living' && existsSync(path.join(tempHome, 'brain.md')));
+      check('API GET /state 的 meta 标明规则引擎', initial.body.meta?.engine?.name === 'sweetfish-engine' && initial.body.meta?.engine?.runtime === 'wasm');
       const inj1 = typeof personaReg?.text === 'function' ? personaReg.text() : '';
       check('API 初始允许注入 Sweet Fish 人格', inj1.includes('## 人格设定（Sweet Fish）'));
       check('首次加载把种子复制为个人 brain.md', existsSync(path.join(tempHome, 'brain.md')) && readFileSync(path.join(tempHome, 'brain.md'), 'utf8').includes('# 初始的你'));

@@ -1,6 +1,6 @@
 # Sweet Fish (dsh-sweet-fish)
 
-Sweet Fish is a purely client-side decorative plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). It keeps a chibi blue whale girl named **Sweet Fish** in the bottom-right corner of the app. Formerly known as Dafeiyu (`dsh-dafeiyu`); now renamed Sweet Fish.
+Sweet Fish is a desktop mascot and persona plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). Its UI is client-side, while its rule layer is a Rust engine compiled to WebAssembly, loaded in-process by the Host half. It keeps a chibi blue whale girl named **Sweet Fish** in the bottom-right corner of the app. Formerly known as Dafeiyu (`dsh-dafeiyu`); now renamed Sweet Fish.
 
 **Read this in:** [English](#english) | [中文](#中文)
 
@@ -25,7 +25,7 @@ State lives locally at `$DSH_HOME/sweet-fish/state.json`. Nothing leaves this co
 
 ### Notes
 
-- The mascot is pure client-side decoration (`sweetfish-mascot` in `shell.overlay`); it reads no session data, calls no model, and makes no network requests. Clicking the mascot or the Sweet Fish entry in the left sidebar / Settings opens the local growth panel. The Host half only adds the persona context and the local state API; all data stays on this computer.
+- The mascot and panel are client-side UI (`sweetfish-mascot` in `shell.overlay`); they read no session data, call no model, and make no network requests. Clicking the mascot or the Sweet Fish entry in the left sidebar / Settings opens the local growth panel. The Host half is a thin DSH/filesystem/HTTP adapter; all rules run in the Rust/WASM engine. All data stays on this computer.
 - The standee and avatar are embedded in `client.js` as WebP data URIs, so no external paths are needed.
 - Text follows the UI language (`zh` / `en`); bubble colors follow the `--dsw-alias-*` theme tokens.
 - Position: `right: 14px; bottom: 66px; z-index: 10030`, clear of the dsh-purge launcher at the bottom-right (`bottom: 16px`).
@@ -45,13 +45,31 @@ On first run, if `$DSH_HOME/brain.md` (usually `~/.dsh/brain.md`) is missing or 
 
 **Your personal `brain.md` is private.** It stays on your computer, the plugin never uploads it, and it must never be committed to this repository or pasted into issues, pull requests or docs. Only the bundled seed `persona/brain.md` is tracked and shipped — so everyone gets their own Sweet Fish and grows their own brain through their own conversations. If another persona injector such as `dsh-agent-md` is installed, turn its injection off to avoid injecting twice.
 
+### Rust rules engine
+
+The rule layer lives in `engine/` and is written in Rust:
+
+- `engine/rules/default.json` — data-driven rules: mood profiles, memory kinds, limits (500 memories / 200 mood entries / text lengths), defaults, traits, settings and persona wrapper text.
+- `engine/src/lib.rs` — deterministic rule engine and normalization logic; compiled to `engine/sweetfish_engine.wasm`.
+- `engine/bridge.mjs` — Node bridge that loads the WASM in-process (no child process, no network, no native addon). The host supplies `now` and `newId`; Rust has no clock on wasm32.
+- `index.js` — Host half is now only a DSH/Cordis + filesystem + HTTP adapter; UI stays in `client.template.js` → `client.js`. A `bench/js-baseline.mjs` copy of the old JS rules exists only for differential tests and benchmarks.
+
+The packaged `engine/sweetfish_engine.wasm` is shipped, so users do not need Rust. To rebuild it (requires Rust with `rustup target add wasm32-unknown-unknown`):
+
+```bash
+node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release + copy wasm
+node scripts/test-engine.mjs    # Rust engine tests + differential/fuzz tests vs JS baseline
+node scripts/check.mjs          # repository self-check (94 checks)
+node scripts/bench.mjs          # Rust/WASM vs JS baseline benchmark → bench/RESULTS.md
+```
+
 ### Rebuilding `client.js`
 
 `client.js` is generated from `client.template.js` by replacing `__STANDEE_DATA_URI__` / `__AVATAR_DATA_URI__` with base64 data URIs of `assets/standee.webp` / `assets/avatar.webp`. From the repository root run:
 
 ```bash
 node scripts/build.mjs   # rebuild client.js
-node scripts/check.mjs   # run the self-check (81 checks)
+node scripts/check.mjs   # run the self-check (94 checks)
 ```
 
 ### Contributing
@@ -60,7 +78,7 @@ See [AGENTS.md](AGENTS.md) for the rules: never commit directly to `main` — op
 
 ## 中文
 
-Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的纯前端装饰插件：在主界面右下角常驻一条蓝色鲸鱼娘 **Sweet Fish** 的 Q 版立绘。原名「大肥鱼桌宠（`dsh-dafeiyu`）」，现改名 Sweet Fish。
+Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的桌宠与人格插件：界面保持前端 UI，规则底层是编译成 WebAssembly 的 Rust 引擎，由 Host 半端在进程内加载。在主界面右下角常驻一条蓝色鲸鱼娘 **Sweet Fish** 的 Q 版立绘。原名「大肥鱼桌宠（`dsh-dafeiyu`）」，现改名 Sweet Fish。
 
 ### 怎么用
 
@@ -81,7 +99,7 @@ Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
 
 ### 说明
 
-- 桌宠本身是纯前端装饰（`shell.overlay` 的 `sweetfish-mascot`），不读写会话数据、不调用模型、不联网。点桌宠，或点左侧栏 / 设置里的 Sweet Fish 入口，打开本机成长面板；Host 半端只额外负责人格上下文注入和本地状态 API，数据都在本机。
+- 桌宠与面板是前端 UI（`shell.overlay` 的 `sweetfish-mascot`），不读写会话数据、不调用模型、不联网。点桌宠，或点左侧栏 / 设置里的 Sweet Fish 入口，打开本机成长面板；Host 半端只做 DSH / 文件 / HTTP 桥接，所有规则由 Rust/WASM 引擎执行，数据都在本机。
 - 立绘与头像内嵌在 `client.js` 里（WebP data URI），不依赖外部路径。
 - 文案跟随界面语言（`zh` / `en`），气泡颜色跟随 `--dsw-alias-*` 主题 token。
 - 位置：`right: 14px; bottom: 66px; z-index: 10030`，避开右下角 dsh-purge 的启动按钮（bottom 16px）。
@@ -101,13 +119,31 @@ Q 版设计（v1.1.0 起）：
 
 **你自己的 `brain.md` 是私人的。** 它只留在你的电脑上，插件不会上传它，也绝不能把它提交进仓库、贴到 issue、PR 或文档里。仓库只跟踪和分发包内种子 `persona/brain.md`——这样每个人都能拥有自己的 Sweet Fish，用自己的相处把自己的 brain 养大。若同时还装了 `dsh-agent-md` 这类会注入人格的插件，记得关掉它的注入，免得重复注入。
 
+### Rust 规则引擎
+
+规则底层在 `engine/`，用 Rust 编写：
+
+- `engine/rules/default.json`：数据驱动规则——心情参数、记忆类型、容量上限（500 条记忆 / 200 条情绪历史 / 文本长度）、默认值、性格倾向、设置键与人格包装文案。
+- `engine/src/lib.rs`：确定性的规则引擎与归一化逻辑，编译成 `engine/sweetfish_engine.wasm`。
+- `engine/bridge.mjs`：Node 桥接层，在进程内加载 WASM（非常驻子进程、不联网、不需要原生 addon）。时钟 `now` 与 UUID `newId` 由 Host 传入，因为 wasm32 上 Rust 不提供系统时钟。
+- `index.js`：Host 半端只保留 DSH/Cordis、文件系统与 HTTP 适配；界面仍在 `client.template.js` → `client.js`。`bench/js-baseline.mjs` 是旧 JS 规则的副本，只用于差分测试和性能基准，不参与运行。
+
+打包时会带上 `engine/sweetfish_engine.wasm`，使用者不需要安装 Rust。需要重建引擎时（Rust + `rustup target add wasm32-unknown-unknown`）：
+
+```bash
+node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release 并复制 wasm
+node scripts/test-engine.mjs    # Rust 引擎测试 + 对旧 JS 基线的差分与随机测试
+node scripts/check.mjs          # 仓库自检（94 项）
+node scripts/bench.mjs          # Rust/WASM 对比 JS 基线的性能测试 → bench/RESULTS.md
+```
+
 ### 重新构建 client.js
 
 `client.js` 由 `client.template.js` 注入两张图的 data URI 生成：把 `__STANDEE_DATA_URI__` / `__AVATAR_DATA_URI__` 替换为 `assets/standee.webp` / `assets/avatar.webp` 的 base64 data URI。在仓库根目录运行：
 
 ```bash
 node scripts/build.mjs   # 重建 client.js
-node scripts/check.mjs   # 跑自检（81 项）
+node scripts/check.mjs   # 跑自检（94 项）
 ```
 
 ### 参与贡献

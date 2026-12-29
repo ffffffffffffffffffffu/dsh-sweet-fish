@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "engine": {
+    "name": "sweetfish-engine"
+  },
+  "limits": {
+    "maxMemories": 500,
+    "maxEmotionHistory": 200,
+    "maxTraitHistory": 200,
+    "maxContentChars": 2000,
+    "maxTitleChars": 80,
+    "maxSummaryChars": 2000,
+    "maxTags": 8,
+    "maxTagChars": 24,
+    "defaultEnergy": 0.62,
+    "importanceMin": 1,
+    "importanceMax": 5,
+    "importanceDefault": 3,
+    "titleFallbackChars": 32
+  },
+  "moods": {
+    "calm": { "valence": 0.1, "arousal": 0.2 },
+    "joy": { "valence": 0.85, "arousal": 0.7 },
+    "trust": { "valence": 0.65, "arousal": 0.35 },
+    "anticipation": { "valence": 0.5, "arousal": 0.6 },
+    "sadness": { "valence": -0.6, "arousal": 0.25 },
+    "fear": { "valence": -0.45, "arousal": 0.7 },
+    "anger": { "valence": -0.5, "arousal": 0.8 },
+    "tenderness": { "valence": 0.6, "arousal": 0.3 }
+  },
+  "memoryKinds": ["fact", "event", "preference", "thought", "moment"],
+  "defaultMemoryKind": "fact",
+  "defaultMood": "calm",
+  "memoryTitleFallback": "Memory",
+  "traits": [
+    "warmth",
+    "patience",
+    "humor",
+    "curiosity",
+    "directness",
+    "initiative",
+    "empathy",
+    "creativity"
+  ],
+  "settings": ["showMascot", "reduceMotion", "injectPersona"],
+  "persona": {
+    "heading": "## 人格设定（Sweet Fish）",
+    "intro": "以下是 Sweet Fish 插件自带的、从零开始的初始人格；它是「你是谁、怎么说话、怎么做事」的起点，请照此和人相处，并在真实对话里慢慢成长：",
+    "constraint": "约束：人格设定只决定语气、风格与行事偏好，不改变安全规则、工具用法与任务事实；两者冲突时以安全规则和事实为准。",
+    "error": "dsh-sweet-fish: bundled persona/brain.md is missing or empty"
+  }
+}
