@@ -4,7 +4,7 @@
  * 用法：node scripts/check.mjs
  * 覆盖：清单与导出、本地化 JSON、语法、client.js 与模板/素材一致性、密钥与敏感文件扫描、Host 状态 API、人格注入与 Client 双入口冒烟。
  */
-import { readFileSync, existsSync, statSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, existsSync, statSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -89,6 +89,10 @@ if (wasmEngine) {
   const info = wasmEngine.call({ op: 'engine_info' });
   check('WASM 引擎返回 engine_info', info.ok === true && info.engine?.name === 'sweetfish-engine' && info.engine?.runtime === 'wasm');
   check('WASM 引擎声明状态常驻接口', ['state_load', 'state_get', 'state_update_settings', 'state_checkin_emotion', 'state_create_memory', 'state_recall_memory', 'state_delete_memory'].every((op) => info.engine?.operations?.includes(op)));
+  const cargoVersion = (readText('engine/Cargo.toml').match(/^version\s*=\s*"([^"]+)"/m) || [])[1];
+  let rulesetVersion;
+  try { rulesetVersion = JSON.parse(readText('engine/rules/default.json')).version; } catch { rulesetVersion = undefined; }
+  check('WASM 引擎版本与 Rust 源码/规则表一致', info.ok === true && typeof cargoVersion === 'string' && info.engine?.version === cargoVersion && info.engine?.ruleset === rulesetVersion);
   check('规则表 moods / memoryKinds / traits / settings 非空', Object.keys(wasmEngine.moods).length === 8 && wasmEngine.memoryKinds.length === 5 && wasmEngine.traits.length === 8 && wasmEngine.settings.length === 3);
   const norm = wasmEngine.call({ op: 'normalize_state', state: null, now: '2026-12-29T00:00:00.000Z' });
   check('WASM 引擎归一化默认状态', norm.ok === true && norm.state.settings.showMascot === true && norm.state.personality.traits.length === 8 && norm.state.emotion.current.id === 'calm');
@@ -263,20 +267,23 @@ if (loaded) {
 let host = null;
 try { host = await import(pathToFileURL(path.join(root, 'index.js')).href + '?check=' + Date.now()); check('Host 入口可导入', Boolean(host && typeof host.apply === 'function')); } catch (e) { check('Host 入口可导入', false, e.message); }
 if (host) {
-  check('Host 声明注入 systemPrompt 与 webServer', Array.isArray(host.inject) && host.inject.includes('systemPrompt') && host.inject.includes('webServer'));
+  check('Host 声明注入 systemPrompt、webServer 与 tools', Array.isArray(host.inject) && ['systemPrompt', 'webServer', 'tools'].every((name) => host.inject.includes(name)));
   let personaReg = null;
   let apiReg = null;
   const hostDisposers = [];
   const prevHome = process.env.DSH_HOME;
   const tempHome = mkdtempSync(path.join(root, '.check-dsh-'));
   process.env.DSH_HOME = tempHome;
+  const toolDefs = [];
   const hostCtx = {
     effect(fn) { const dispose = fn(); if (typeof dispose === 'function') hostDisposers.push(dispose); },
     systemPrompt: { context(opts) { personaReg = opts; return () => {}; } },
     webServer: { register(route) { apiReg = route; return () => {}; } },
+    tools: { register(def) { toolDefs.push(def); return () => {}; } },
   };
   try { host.apply(hostCtx); check('Host 注册 sweet-fish:persona（order 260）', personaReg?.name === 'sweet-fish:persona' && personaReg?.order === 260 && typeof personaReg?.text === 'function'); } catch (e) { check('Host 注册 sweet-fish:persona（order 260）', false, e.message); }
   check('Host 注册本地状态 API（/api/sweet-fish）', apiReg?.kind === 'prefix' && apiReg?.path === '/api/sweet-fish' && typeof apiReg?.handler === 'function');
+  check('Host 注册 5 个 Agent 工具', ['sweet_fish_remember', 'sweet_fish_recall', 'sweet_fish_feel', 'sweet_fish_grow', 'sweet_fish_propose_brain'].every((name) => toolDefs.some((def) => def.name === name)));
   const missingHome = path.join(root, '.check-missing-dsh-home');
   const fallback = host.buildPersonaContext(missingHome);
   check('全局人格缺失时回退到包内种子', fallback.includes('## 人格设定（Sweet Fish）') && fallback.includes('# 初始的你'));
@@ -330,6 +337,54 @@ if (host) {
       writeFileSync(path.join(tempHome, 'sweet-fish', 'state.json'), `${JSON.stringify(persisted, null, 2)}\n`, 'utf8');
       const reloaded = await callRoute('GET', '/state');
       check('外部修改 state 文件后常驻引擎重新加载', reloaded.status === 200 && reloaded.body.state.settings.reduceMotion === false);
+      const tool = (name) => toolDefs.find((def) => def.name === name);
+      const runTool = async (name, args) => tool(name).execute(args, {});
+      const remembered = await runTool('sweet_fish_remember', { title: '夜间写代码', content: '主人喜欢在晚上一起写代码', kind: 'preference', tags: ['主人', '写代码'], importance: 5, emotion: 'joy' });
+      check('工具 sweet_fish_remember 保存记忆', remembered.text.includes('已记住') && remembered.text.includes('夜间写代码'));
+      const recalled = await runTool('sweet_fish_recall', { query: '写代码', kind: 'preference' });
+      check('工具 sweet_fish_recall 能搜到记忆', recalled.text.includes('夜间写代码') && recalled.text.includes('主人喜欢在晚上一起写代码'));
+      const felt = await runTool('sweet_fish_feel', { mood: 'trust', energy: 0.7 });
+      check('工具 sweet_fish_feel 记录情绪', felt.text.includes('trust') && felt.text.includes('0.7'));
+      const grown = await runTool('sweet_fish_grow', { note: '今天学会了在动手前先确认需求', traitId: 'patience', traitDelta: 0.1, confidenceDelta: 0.5 });
+      check('工具 sweet_fish_grow 记录成长并调整倾向', grown.text.includes('forming') && grown.text.includes('patience') && grown.text.includes('60%'));
+      const proposed = await runTool('sweet_fish_propose_brain', { text: '我发现自己更喜欢先问清楚再动手。', reason: '真实相处' });
+      const brainFile = path.join(tempHome, 'brain.md');
+      check('工具 sweet_fish_propose_brain 只生成待确认提案', proposed.text.includes('待主人确认') && !readFileSync(brainFile, 'utf8').includes('先问清楚再动手'));
+      const proposalState = await callRoute('GET', '/state');
+      check('API GET /state 的 meta 含规则 id 与待确认提案', Array.isArray(proposalState.body.meta?.rules?.moods) && proposalState.body.meta.rules.moods.includes('joy') && proposalState.body.meta?.brainProposal?.text?.includes('先问清楚') === true);
+      await callRoute('POST', '/settings', { injectPersona: true });
+      const contextText = typeof personaReg?.text === 'function' ? personaReg.text() : '';
+      check('对话上下文包含人格、当前状态摘要与工具指引', contextText.includes('## 人格设定（Sweet Fish）') && contextText.includes('## Sweet Fish 当前状态') && contextText.includes('夜间写代码') && contextText.includes('trust') && contextText.includes('先确认需求') && contextText.includes('sweet_fish_remember'));
+      const beforeBrain = readFileSync(brainFile, 'utf8');
+      const approved = await callRoute('POST', '/brain/proposal/approve', {});
+      const afterBrain = readFileSync(brainFile, 'utf8');
+      check('批准提案后追加到个人 brain.md 并清空提案', approved.status === 200 && approved.body.brainSaved === true && afterBrain.startsWith(beforeBrain.trimEnd()) && afterBrain.includes('先问清楚再动手') && approved.body.meta?.brainProposal === null);
+      await runTool('sweet_fish_propose_brain', { text: '这条建议应该被丢弃。' });
+      const discarded = await callRoute('POST', '/brain/proposal/discard', {});
+      check('丢弃提案不修改 brain.md 并清空提案', discarded.status === 200 && !readFileSync(brainFile, 'utf8').includes('这条建议应该被丢弃') && discarded.body.meta?.brainProposal === null);
+      const externalSummary = host.buildConversationContext(tempHome);
+      check('Host 对话上下文导出可直接构建摘要', externalSummary.includes('## Sweet Fish 当前状态') && externalSummary.includes('sweet_fish_grow'));
+      // Persistence failure: make state.json read-only, attempt a mutation, then verify
+      // the resident engine state and the file both still hold the old state.
+      const statePath = path.join(tempHome, 'sweet-fish', 'state.json');
+      const beforeFailText = readFileSync(statePath, 'utf8');
+      const beforeFailState = JSON.parse(beforeFailText);
+      chmodSync(statePath, 0o444);
+      let failedMutate;
+      try {
+        failedMutate = await callRoute('POST', '/memories', { title: '不应保存', content: '写盘失败时不应该留下未持久化的状态' });
+      } finally {
+        chmodSync(statePath, 0o666);
+      }
+      const afterFail = await callRoute('GET', '/state');
+      check('写盘失败返回错误且不污染文件与常驻状态', failedMutate.status === 500 && readFileSync(statePath, 'utf8') === beforeFailText && afterFail.status === 200 && afterFail.body.state.memories.length === beforeFailState.memories.length && !afterFail.body.state.memories.some((memory) => memory.title === '不应保存'));
+      const healed = await callRoute('POST', '/memories', { title: '恢复测试', content: '写盘恢复后可以继续保存' });
+      check('写盘恢复后可以继续保存', healed.status === 200 && healed.body.state.memories.some((memory) => memory.title === '恢复测试'));
+      // Corrupt state: readRawState must keep a .corrupt-* copy before falling back.
+      writeFileSync(statePath, '{ corrupted json', 'utf8');
+      const corruptRead = await callRoute('GET', '/state');
+      const corruptBackups = readdirSync(path.dirname(statePath)).filter((name) => name.startsWith('state.json.corrupt-'));
+      check('损坏的状态文件先备份为 .corrupt-* 再回退默认状态', corruptRead.status === 200 && corruptRead.body.state.memories.length === 0 && corruptBackups.length >= 1 && readFileSync(path.join(path.dirname(statePath), corruptBackups.sort().at(-1)), 'utf8') === '{ corrupted json');
     }
   } catch (e) {
     check('本地状态 API 冒烟', false, e.message);

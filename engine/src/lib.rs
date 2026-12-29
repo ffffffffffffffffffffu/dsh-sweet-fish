@@ -59,6 +59,24 @@ struct PersonaRules {
 
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+struct GrowthRules {
+    note_max_chars: usize,
+    title_max_chars: usize,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SummaryRules {
+    heading: String,
+    max_memories: usize,
+    memory_title_chars: usize,
+    memory_content_chars: usize,
+    max_growth_history: usize,
+    tools_guide: String,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 struct Rules {
     version: u32,
     engine: EngineRule,
@@ -70,6 +88,8 @@ struct Rules {
     memory_title_fallback: String,
     traits: Vec<String>,
     settings: Vec<String>,
+    growth: GrowthRules,
+    summary: SummaryRules,
     persona: PersonaRules,
 }
 
@@ -657,13 +677,16 @@ fn engine_info(rules: &Rules) -> Value {
             "persona_source",
             "persona_info",
             "persona_context",
+            "context_summary",
             "state_load",
             "state_get",
             "state_update_settings",
             "state_checkin_emotion",
             "state_create_memory",
             "state_recall_memory",
-            "state_delete_memory"
+            "state_delete_memory",
+            "state_search_memories",
+            "state_record_growth"
         ]
     })
 }
@@ -723,6 +746,13 @@ struct PersonaInfoResponse {
 struct TextResponse {
     ok: bool,
     text: String,
+}
+
+#[derive(Serialize)]
+struct MemorySearchResponse<'a> {
+    ok: bool,
+    memories: Vec<&'a Memory>,
+    total: usize,
 }
 
 fn to_bytes<T: Serialize>(value: &T) -> Vec<u8> {
@@ -896,6 +926,241 @@ fn apply_delete_memory(
     }
 }
 
+fn apply_record_growth(
+    state: &mut State,
+    body: Option<&Value>,
+    rules: &Rules,
+    now: &str,
+) -> Result<(), &'static str> {
+    let note = normalize_trimmed(opt_field(body, "note"), rules.growth.note_max_chars);
+    if note.is_empty() {
+        return Err("growth note is required");
+    }
+    let title = js_slice(&note, rules.growth.title_max_chars);
+    let stage = match opt_field(body, "stage").and_then(Value::as_str) {
+        Some(value) if matches!(value, "seed" | "forming" | "grown") => Some(value.to_string()),
+        Some(_) => return Err("unknown stage"),
+        None => None,
+    };
+    let summary = match opt_field(body, "summary") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(normalize_plain(Some(value), rules.limits.max_summary_chars)),
+    };
+    let trait_id = opt_field(body, "traitId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    let trait_delta = match opt_field(body, "traitDelta") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(clamp(Some(value), -1.0, 1.0, 0.0)),
+    };
+    let confidence_delta = match opt_field(body, "confidenceDelta") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(clamp(Some(value), -1.0, 1.0, 0.0)),
+    };
+    if let Some(id) = trait_id {
+        if !rules.traits.iter().any(|trait_id| trait_id == id) {
+            return Err("unknown trait");
+        }
+    }
+    if let Some(stage) = stage {
+        state.personality.stage = stage;
+    } else if state.personality.stage == "seed" {
+        state.personality.stage = "forming".to_string();
+    }
+    if let Some(summary) = summary {
+        state.personality.summary = summary;
+    }
+    if let Some(id) = trait_id {
+        if let Some(item) = state.personality.traits.iter_mut().find(|trait_item| trait_item.id == id) {
+            if let Some(delta) = trait_delta {
+                item.value = (item.value + delta).min(1.0).max(0.0);
+            }
+            if let Some(delta) = confidence_delta {
+                item.confidence = (item.confidence + delta).min(1.0).max(0.0);
+            }
+        }
+    }
+    let mut entry = Map::new();
+    entry.insert("at".to_string(), Value::String(now.to_string()));
+    entry.insert("title".to_string(), Value::String(title));
+    entry.insert("note".to_string(), Value::String(note));
+    state.personality.history.push(Value::Object(entry));
+    truncate_last(&mut state.personality.history, rules.limits.max_trait_history);
+    Ok(())
+}
+
+fn search_memories<'a>(
+    state: &'a State,
+    body: Option<&Value>,
+    rules: &Rules,
+) -> (Vec<&'a Memory>, usize) {
+    let query = normalize_trimmed(opt_field(body, "query"), 200).to_lowercase();
+    let terms: Vec<&str> = query.split_whitespace().filter(|term| !term.is_empty()).collect();
+    let kind_filter = opt_field(body, "kind").and_then(Value::as_str).unwrap_or("").trim();
+    let tag_filter = opt_field(body, "tag")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty());
+    let limit_number = js_to_number(opt_field(body, "limit"));
+    let limit = if limit_number.is_finite() && limit_number >= 1.0 {
+        limit_number.floor().min(50.0) as usize
+    } else {
+        rules.summary.max_memories.max(1)
+    };
+    let mut hits: Vec<&Memory> = state
+        .memories
+        .iter()
+        .filter(|memory| {
+            if !kind_filter.is_empty() && !memory.kind.eq_ignore_ascii_case(kind_filter) {
+                return false;
+            }
+            if let Some(tag) = &tag_filter {
+                if !memory.tags.iter().any(|item| item.to_lowercase() == *tag) {
+                    return false;
+                }
+            }
+            if terms.is_empty() {
+                return true;
+            }
+            let haystack = format!(
+                "{}\n{}\n{}",
+                memory.title.to_lowercase(),
+                memory.content.to_lowercase(),
+                memory
+                    .tags
+                    .iter()
+                    .map(|tag| tag.to_lowercase())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            terms.iter().all(|term| haystack.contains(term))
+        })
+        .collect();
+    let total = hits.len();
+    hits.sort_by(|a, b| {
+        b.importance
+            .cmp(&a.importance)
+            .then_with(|| b.recall_count.cmp(&a.recall_count))
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    hits.truncate(limit);
+    (hits, total)
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn build_state_summary(state: &State, rules: &Rules) -> String {
+    let summary = &rules.summary;
+    let mut out = String::new();
+    out.push_str(&summary.heading);
+    out.push_str("\n\n");
+    let current = &state.emotion.current;
+    if current.updated_at.is_some()
+        || current.id != rules.default_mood
+        || (current.energy - rules.limits.default_energy).abs() > 0.000001
+    {
+        out.push_str(&format!(
+            "- 当前情绪：{}（愉悦度 {:.2} / 激活度 {:.2} / 精力 {:.2}）",
+            current.id, current.valence, current.arousal, current.energy
+        ));
+        if let Some(at) = &current.updated_at {
+            if !at.is_empty() {
+                out.push_str(&format!("，记录于 {at}"));
+            }
+        }
+        out.push('\n');
+    } else {
+        out.push_str("- 当前情绪：还没有记录，保持平静的初始状态。\n");
+    }
+    let stage_label = match state.personality.stage.as_str() {
+        "grown" => "已成长",
+        "forming" => "形成中",
+        _ => "种子期（尚未形成）",
+    };
+    out.push_str(&format!("- 性格阶段：{stage_label}"));
+    if !state.personality.summary.trim().is_empty() {
+        out.push_str(&format!("；自我总结：{}", one_line(&state.personality.summary)));
+    }
+    out.push('\n');
+    let formed: Vec<&Trait> = state
+        .personality
+        .traits
+        .iter()
+        .filter(|trait_item| trait_item.confidence > 0.0)
+        .collect();
+    if formed.is_empty() {
+        out.push_str("- 性格倾向：还没有形成明显倾向（保持初始状态）。\n");
+    } else {
+        let parts: Vec<String> = formed
+            .iter()
+            .map(|trait_item| {
+                format!(
+                    "{} {:.0}%（置信度 {:.0}%）",
+                    trait_item.id,
+                    trait_item.value * 100.0,
+                    trait_item.confidence * 100.0
+                )
+            })
+            .collect();
+        out.push_str(&format!("- 性格倾向：{}\n", parts.join("、")));
+    }
+    if !state.personality.history.is_empty() {
+        let skip = state
+            .personality
+            .history
+            .len()
+            .saturating_sub(summary.max_growth_history);
+        let notes: Vec<String> = state
+            .personality
+            .history
+            .iter()
+            .skip(skip)
+            .filter_map(|item| {
+                obj_field(item, "title")
+                    .and_then(Value::as_str)
+                    .or_else(|| obj_field(item, "note").and_then(Value::as_str))
+                    .map(one_line)
+                    .filter(|text| !text.is_empty())
+                    .map(|text| js_slice(&text, 100))
+            })
+            .collect();
+        if !notes.is_empty() {
+            out.push_str(&format!("- 最近成长：{}\n", notes.join("；")));
+        }
+    }
+    out.push_str(&format!("\n- 记忆总数：{}\n", state.memories.len()));
+    if state.memories.is_empty() {
+        out.push_str("  - 还没有记忆。\n");
+    } else {
+        let mut top: Vec<&Memory> = state.memories.iter().collect();
+        top.sort_by(|a, b| {
+            b.importance
+                .cmp(&a.importance)
+                .then_with(|| b.recall_count.cmp(&a.recall_count))
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        });
+        top.truncate(summary.max_memories);
+        for memory in top {
+            let title = js_slice(&one_line(&memory.title), summary.memory_title_chars);
+            let content = js_slice(&one_line(&memory.content), summary.memory_content_chars);
+            let tags = if memory.tags.is_empty() {
+                String::new()
+            } else {
+                format!("，标签：{}", memory.tags.join("、"))
+            };
+            out.push_str(&format!(
+                "  - [{}] {}（重要度 {}/5{}）：{}\n",
+                memory.kind, title, memory.importance, tags, content
+            ));
+        }
+    }
+    out.push('\n');
+    out.push_str(&summary.tools_guide);
+    out
+}
+
 /* ----------------------------------------------------- resident state slot */
 
 thread_local! {
@@ -1009,6 +1274,25 @@ fn handle_request(request: &Value, rules: &Rules) -> Vec<u8> {
             Ok(()) => ok_state(state),
             Err(message) => error_response(404, message),
         }),
+        "state_search_memories" => with_state(rules, |state| {
+            let (memories, total) = search_memories(state, body, rules);
+            to_bytes(&MemorySearchResponse {
+                ok: true,
+                memories,
+                total,
+            })
+        }),
+        "state_record_growth" => with_state(rules, |state| {
+            match apply_record_growth(state, body, rules, now) {
+                Ok(()) => ok_state(state),
+                Err(message) => error_response(400, message),
+            }
+        }),
+        "context_summary" => {
+            let state = normalize_state(state_value, rules, now);
+            let text = build_state_summary(&state, rules);
+            to_bytes(&TextResponse { ok: true, text })
+        }
         "persona_seed_plan" => {
             let living = js_nullish_string(obj_field(request, "living"));
             let seed = js_nullish_string(obj_field(request, "seed"));

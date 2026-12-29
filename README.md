@@ -21,11 +21,19 @@ Open **Sweet Fish** from the left sidebar, or **Settings → Sweet Fish** inside
 - **Emotion** — a current-mood orb with valence / arousal / energy, quick emotion check-ins, and recent emotional weather.
 - **Memory** — a searchable, filterable memory map (SVG graph); add memories with title, content, kind, tags, importance and linked mood; select a node for details, recall it once, or delete it.
 
-State lives locally at `$DSH_HOME/sweet-fish/state.json`. Nothing leaves this computer.
+State lives locally at `$DSH_HOME/sweet-fish/state.json`; model-bound persona/context is described under [Agent tools and growth](#agent-tools-and-growth).
+
+### Agent tools and growth
+
+- Conversation context now includes the active persona, a compact current-state summary (mood, forming traits, recent growth, top memories) and short tool guidance.
+- Sweet Fish can call five Agent tools: `sweet_fish_remember` (save a memory), `sweet_fish_recall` (search memories), `sweet_fish_feel` (record current mood), `sweet_fish_grow` (append a growth note and optionally nudge a trait) and `sweet_fish_propose_brain` (propose a brain.md addition).
+- `brain.md` growth is proposal-based: the proposal tool only stores a pending suggestion in `$DSH_HOME/sweet-fish/brain-proposal.json`; the owner confirms it on the Personality tab before it is appended to the personal `brain.md`. Discarding leaves the file untouched.
+- State and proposals stay in local files (`mode 0600` where supported). Corrupt state files are first copied to `state.json.corrupt-*` before the Host falls back to defaults. If persistence fails, the resident engine state is rolled back to the durable file.
+- **Privacy boundary:** growth state stays on this computer, but when persona injection is on, the active `brain.md` text and state summary are sent to the model provider you selected as conversation context. The plugin itself makes no network request and does not upload files.
 
 ### Notes
 
-- The mascot and panel are client-side UI (`sweetfish-mascot` in `shell.overlay`); they read no session data, call no model, and make no network requests. Clicking the mascot or the Sweet Fish entry in the left sidebar / Settings opens the local growth panel. The Host half is a thin DSH/filesystem/HTTP adapter; all rules run in the Rust/WASM engine. All data stays on this computer.
+- The mascot and panel are client-side UI (`sweetfish-mascot` in `shell.overlay`); they read no session data, call no model, and make no network requests. Clicking the mascot or the Sweet Fish entry in the left sidebar / Settings opens the local growth panel. The Host half is a thin DSH/filesystem/HTTP adapter; all rules run in the Rust/WASM engine. State files stay local; model-bound persona/context is sent by DSH as described above.
 - The standee and avatar are embedded in `client.js` as WebP data URIs, so no external paths are needed.
 - Text follows the UI language (`zh` / `en`); bubble colors follow the `--dsw-alias-*` theme tokens.
 - Position: `right: 14px; bottom: 66px; z-index: 10030`, clear of the dsh-purge launcher at the bottom-right (`bottom: 16px`).
@@ -43,7 +51,7 @@ The chibi (Q-style) design (introduced in v1.1.0):
 
 On first run, if `$DSH_HOME/brain.md` (usually `~/.dsh/brain.md`) is missing or empty, Sweet Fish copies the bundled seed there once. After that the living `~/.dsh/brain.md` is injected instead, and edits apply from the next assembly. Sweet Fish never overwrites a non-empty living brain.
 
-**Your personal `brain.md` is private.** It stays on your computer, the plugin never uploads it, and it must never be committed to this repository or pasted into issues, pull requests or docs. Only the bundled seed `persona/brain.md` is tracked and shipped — so everyone gets their own Sweet Fish and grows their own brain through their own conversations. If another persona injector such as `dsh-agent-md` is installed, turn its injection off to avoid injecting twice.
+**Your personal `brain.md` is private.** The local file stays on your computer and the plugin never uploads it or commits it; it must never be committed to this repository or pasted into issues, pull requests or docs. When persona injection is on, its text is sent to the model provider you selected as conversation context (the plugin itself makes no network request). Only the bundled seed `persona/brain.md` is tracked and shipped — so everyone gets their own Sweet Fish and grows their own brain through their own conversations. If another persona injector such as `dsh-agent-md` is installed, turn its injection off to avoid injecting twice.
 
 ### Rust rules engine
 
@@ -59,8 +67,8 @@ The packaged `engine/sweetfish_engine.wasm` is shipped, so users do not need Rus
 
 ```bash
 node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release + copy wasm
-node scripts/test-engine.mjs    # 70 engine checks: operator cases + 1000 random diffs + 80 resident-state sequences
-node scripts/check.mjs          # repository self-check (97 checks)
+node scripts/test-engine.mjs    # 80 engine checks: operator cases + 1000 random diffs + 80 resident-state sequences + search/growth/summary
+node scripts/check.mjs          # repository self-check (116 checks)
 node scripts/bench.mjs          # Rust/WASM vs JS baseline benchmark → bench/RESULTS.md
 ```
 
@@ -72,8 +80,10 @@ Current benchmark: the resident-state Rust engine is faster than the old JS path
 
 ```bash
 node scripts/build.mjs   # rebuild client.js
-node scripts/check.mjs   # run the self-check (97 checks)
+node scripts/check.mjs   # run the self-check (116 checks)
 ```
+
+CI (`.github/workflows/ci.yml`) rebuilds the Rust engine on Ubuntu with Rust 1.100.1, runs the engine tests, the repository self-check and a quick benchmark.
 
 ### Contributing
 
@@ -98,11 +108,19 @@ Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
 - **情绪**：当前情绪球与愉悦度 / 激活度 / 精力，可随手记录此刻心情，并查看最近的「情绪天气」。
 - **记忆**：可搜索、按类型筛选的记忆星图（SVG 关系图）；可新建记忆，填写标题、内容、类型、标签、重要度与关联情绪；点节点看详情，可「想起一次」或删除。
 
-数据只保存在本机 `$DSH_HOME/sweet-fish/state.json`，不会离开这台电脑。
+成长数据只保存在本机 `$DSH_HOME/sweet-fish/state.json`；开启人格注入时，人格与对话上下文会发送给你选择的模型服务商。
+
+### 能记住、能成长的鱼
+
+- 对话上下文现在包含当前人格、简短的当前状态摘要（心情、已形成的倾向、最近成长、最重要的记忆）以及工具使用指引。
+- 鱼可以调用 5 个 Agent 工具：`sweet_fish_remember`（保存记忆）、`sweet_fish_recall`（搜索记忆）、`sweet_fish_feel`（记录此刻心情）、`sweet_fish_grow`（记成长并可选微调一个倾向）、`sweet_fish_propose_brain`（提议更新 brain.md）。
+- `brain.md` 的成长采用“先提议、主人确认再写入”：提议只会写到 `$DSH_HOME/sweet-fish/brain-proposal.json`，主人在面板「性格」页点确认后才会追加到个人 `brain.md`；丢弃不会改文件。
+- 损坏的 `state.json` 会先备份成 `state.json.corrupt-*` 再回退默认状态；写盘失败时会把常驻引擎状态回滚到磁盘上的旧版本，不会让没落盘的改动混进后续请求。
+- **隐私边界：** 成长数据留在本机；但开启人格注入时，当前 `brain.md` 和状态摘要会作为对话上下文发送给你选择的模型服务商；插件自身不发起网络请求，也不上传文件。状态与提案文件在支持的平台上使用仅所有者可读写的权限。
 
 ### 说明
 
-- 桌宠与面板是前端 UI（`shell.overlay` 的 `sweetfish-mascot`），不读写会话数据、不调用模型、不联网。点桌宠，或点左侧栏 / 设置里的 Sweet Fish 入口，打开本机成长面板；Host 半端只做 DSH / 文件 / HTTP 桥接，所有规则由 Rust/WASM 引擎执行，数据都在本机。
+- 桌宠与面板是前端 UI（`shell.overlay` 的 `sweetfish-mascot`），不读写会话数据、不调用模型、不联网。点桌宠，或点左侧栏 / 设置里的 Sweet Fish 入口，打开本机成长面板；Host 半端只做 DSH / 文件 / HTTP 桥接，所有规则由 Rust/WASM 引擎执行；状态文件留在本机，人格/上下文由 DSH 发给所选模型。
 - 立绘与头像内嵌在 `client.js` 里（WebP data URI），不依赖外部路径。
 - 文案跟随界面语言（`zh` / `en`），气泡颜色跟随 `--dsw-alias-*` 主题 token。
 - 位置：`right: 14px; bottom: 66px; z-index: 10030`，避开右下角 dsh-purge 的启动按钮（bottom 16px）。
@@ -120,7 +138,7 @@ Q 版设计（v1.1.0 起）：
 
 首次运行时，如果 `$DSH_HOME/brain.md`（通常是 `~/.dsh/brain.md`）不存在或为空，Sweet Fish 会把包内种子复制过去一次。之后注入的就是这份活着的 `~/.dsh/brain.md`，改它会在下一次装配时生效。Sweet Fish 不会覆盖非空的个人 brain。
 
-**你自己的 `brain.md` 是私人的。** 它只留在你的电脑上，插件不会上传它，也绝不能把它提交进仓库、贴到 issue、PR 或文档里。仓库只跟踪和分发包内种子 `persona/brain.md`——这样每个人都能拥有自己的 Sweet Fish，用自己的相处把自己的 brain 养大。若同时还装了 `dsh-agent-md` 这类会注入人格的插件，记得关掉它的注入，免得重复注入。
+**你自己的 `brain.md` 是私人的。** 本地文件只留在你的电脑上，插件不会上传或提交它，也绝不能把它提交进仓库、贴到 issue、PR 或文档里。开启人格注入时，它的文本会作为对话上下文发给你选择的模型服务商（插件自身不发起网络请求）。仓库只跟踪和分发包内种子 `persona/brain.md`——这样每个人都能拥有自己的 Sweet Fish，用自己的相处把自己的 brain 养大。若同时还装了 `dsh-agent-md` 这类会注入人格的插件，记得关掉它的注入，免得重复注入。
 
 ### Rust 规则引擎
 
@@ -136,8 +154,8 @@ Q 版设计（v1.1.0 起）：
 
 ```bash
 node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release 并复制 wasm
-node scripts/test-engine.mjs    # 70 项引擎检查：算子用例 + 1000 个随机差分 + 80 条常驻状态序列
-node scripts/check.mjs          # 仓库自检（97 项）
+node scripts/test-engine.mjs    # 80 项引擎检查：算子用例 + 1000 个随机差分 + 80 条常驻状态序列 + 搜索/成长/摘要
+node scripts/check.mjs          # 仓库自检（116 项）
 node scripts/bench.mjs          # Rust/WASM 对比 JS 基线的性能测试 → bench/RESULTS.md
 ```
 
@@ -149,8 +167,10 @@ node scripts/bench.mjs          # Rust/WASM 对比 JS 基线的性能测试 → 
 
 ```bash
 node scripts/build.mjs   # 重建 client.js
-node scripts/check.mjs   # 跑自检（97 项）
+node scripts/check.mjs   # 跑自检（116 项）
 ```
+
+CI（`.github/workflows/ci.yml`）会在 Ubuntu 上用 Rust 1.100.1 重建引擎，跑引擎测试、仓库自检和快速基准。
 
 ### 参与贡献
 

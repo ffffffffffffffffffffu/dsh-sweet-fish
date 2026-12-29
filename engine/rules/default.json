@@ -43,6 +43,18 @@
     "creativity"
   ],
   "settings": ["showMascot", "reduceMotion", "injectPersona"],
+  "growth": {
+    "noteMaxChars": 500,
+    "titleMaxChars": 120
+  },
+  "summary": {
+    "heading": "## Sweet Fish 当前状态（供你参考）",
+    "maxMemories": 5,
+    "memoryTitleChars": 40,
+    "memoryContentChars": 160,
+    "maxGrowthHistory": 3,
+    "toolsGuide": "你可以用工具记录真实的相处：用 `sweet_fish_remember` 保存值得长期记住的事，用 `sweet_fish_recall` 回忆已有记忆，用 `sweet_fish_feel` 记录此刻真实的心情，用 `sweet_fish_grow` 记录自己真实的成长或倾向变化，用 `sweet_fish_propose_brain` 提议一段想写进自己 brain.md 的内容（必须等主人确认后才会写入，不能声称已保存）。只记录真实发生过的事，不要编造记忆或感受；不要把密码、密钥、token、验证码等敏感信息写进记忆或 brain.md。"
+  },
   "persona": {
     "heading": "## 人格设定（Sweet Fish）",
     "intro": "以下是 Sweet Fish 插件自带的、从零开始的初始人格；它是「你是谁、怎么说话、怎么做事」的起点，请照此和人相处，并在真实对话里慢慢成长：",

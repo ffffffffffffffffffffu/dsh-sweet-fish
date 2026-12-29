@@ -295,6 +295,70 @@ for (let s = 0; s < seqCount; s++) {
 }
 check(`${seqCount} 条状态常驻随机序列与 JS 基线一致`, seqFailures === 0, `${seqFailures} mismatches`);
 
+console.log('[5c/6] 新规则：搜索、成长记录与状态摘要');
+const searchState = {
+  ...base.defaultState(),
+  emotion: { current: { id: 'joy', valence: 0.85, arousal: 0.7, energy: 0.8, updatedAt: NOW }, history: [] },
+  memories: [
+    { id: 'a', title: '主人喜欢写代码', content: '晚上一起写项目', kind: 'preference', tags: ['主人', '代码'], importance: 4, emotion: 'joy', createdAt: '2026-12-01T00:00:00.000Z', lastRecalledAt: null, recallCount: 2 },
+    { id: 'b', title: '一次散步', content: '在公园里聊了未来', kind: 'event', tags: ['散步'], importance: 5, emotion: 'calm', createdAt: '2026-12-02T00:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+    { id: 'c', title: '关于耐心', content: '写代码时要先确认需求', kind: 'thought', tags: ['代码', '成长'], importance: 3, emotion: 'calm', createdAt: '2026-12-03T00:00:00.000Z', lastRecalledAt: null, recallCount: 5 },
+  ],
+};
+engine.call({ op: 'state_load', state: searchState, now: NOW });
+const searchAll = engine.call({ op: 'state_search_memories', body: { query: '代码' } });
+check('记忆搜索：关键词命中并按重要度排序', searchAll.ok && searchAll.total === 2 && searchAll.memories.map((m) => m.id).join(',') === 'a,c');
+const searchKind = engine.call({ op: 'state_search_memories', body: { query: '代码', kind: 'preference' } });
+check('记忆搜索：kind 过滤', searchKind.ok && searchKind.total === 1 && searchKind.memories[0].id === 'a');
+const searchTag = engine.call({ op: 'state_search_memories', body: { tag: '主人' } });
+check('记忆搜索：tag 过滤', searchTag.ok && searchTag.total === 1 && searchTag.memories[0].id === 'a');
+const searchLimit = engine.call({ op: 'state_search_memories', body: { limit: 1 } });
+check('记忆搜索：limit 与 total', searchLimit.ok && searchLimit.total === 3 && searchLimit.memories.length === 1 && searchLimit.memories[0].id === 'b');
+const searchNone = engine.call({ op: 'state_search_memories', body: { query: '完全不存在' } });
+check('记忆搜索：无结果返回空列表', searchNone.ok && searchNone.total === 0 && searchNone.memories.length === 0);
+
+engine.call({ op: 'state_load', state: plain(base.defaultState()), now: NOW });
+let growth = engine.call({ op: 'state_record_growth', body: { note: '今天学会了先问清楚再动手', traitId: 'curiosity', traitDelta: 0.1, confidenceDelta: 0.5, summary: '开始学会好奇' }, now: NOW });
+const grownState = engine.call({ op: 'state_get' });
+const curiosity = grownState.state.personality.traits.find((t) => t.id === 'curiosity');
+const growthOk = growth.ok && grownState.state.personality.stage === 'forming'
+  && grownState.state.personality.summary === '开始学会好奇'
+  && grownState.state.personality.history.length === 1
+  && grownState.state.personality.history[0].title === '今天学会了先问清楚再动手'
+  && grownState.state.personality.history[0].at === NOW
+  && Math.abs(curiosity.value - 0.6) < 1e-9 && Math.abs(curiosity.confidence - 0.5) < 1e-9;
+check('成长记录：note 触发 forming 并调整倾向/置信度/总结', growthOk);
+const beforeGrowthErrors = plain(grownState);
+const growthErrors = [
+  engine.call({ op: 'state_record_growth', body: { note: '   ' }, now: NOW }),
+  engine.call({ op: 'state_record_growth', body: { note: 'x', traitId: 'nope' }, now: NOW }),
+  engine.call({ op: 'state_record_growth', body: { note: 'x', stage: 'invalid' }, now: NOW }),
+];
+const afterGrowthErrors = plain(engine.call({ op: 'state_get' }));
+check('成长记录：非法输入报错且不改状态', growthErrors.every((r) => r.ok === false && r.status === 400) && isDeepStrictEqual(afterGrowthErrors, beforeGrowthErrors));
+growth = engine.call({ op: 'state_record_growth', body: { note: '长出自己的轮廓', stage: 'grown' }, now: NOW });
+check('成长记录：可显式进入 grown 阶段', growth.ok && engine.call({ op: 'state_get' }).state.personality.stage === 'grown');
+
+const summaryState = {
+  ...searchState,
+  personality: {
+    stage: 'forming',
+    summary: '开始学会好奇',
+    traits: base.TRAIT_IDS.map((id) => id === 'curiosity' ? { id, value: 0.6, confidence: 0.5 } : { id, value: 0.5, confidence: 0 }),
+    history: [{ at: NOW, title: '今天学会了先问清楚再动手', note: '今天学会了先问清楚再动手' }],
+  },
+};
+const summary = engine.call({ op: 'context_summary', state: summaryState, now: NOW });
+const summaryText = summary.text || '';
+check('状态摘要：含标题/当前情绪/性格/成长/记忆/工具指引', summary.ok
+  && summaryText.includes('## Sweet Fish 当前状态')
+  && summaryText.includes('joy') && summaryText.includes('精力 0.80')
+  && summaryText.includes('curiosity') && summaryText.includes('今天学会了先问清楚再动手')
+  && summaryText.includes('主人喜欢写代码') && summaryText.includes('一次散步')
+  && summaryText.includes('sweet_fish_remember') && summaryText.includes('sweet_fish_propose_brain'));
+const emptySummary = engine.call({ op: 'context_summary', state: null, now: NOW });
+check('状态摘要：初始状态有诚实提示', emptySummary.ok && emptySummary.text.includes('还没有记录') && emptySummary.text.includes('还没有记忆'));
+
 console.log('[6/6] 接口与稳定性');
 let badRequest = engine.call({ op: 'nope' });
 check('未知 op 返回错误 JSON 而不崩溃', badRequest.ok === false && badRequest.status === 400);
