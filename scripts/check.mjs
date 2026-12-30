@@ -74,10 +74,49 @@ check('内置人格没有继承旧设定', !['大肥鱼', '赵颖', '陆婷', '�
 check('内置人格声明不编造记忆与经历', persona.includes('不编造记忆、感受和经历'));
 
 console.log('[3/6] 脚本语法');
-for (const rel of ['index.js', 'client.template.js', 'client.js', 'engine/bridge.mjs', 'scripts/build.mjs', 'scripts/build-engine.mjs', 'scripts/check.mjs', 'scripts/test-engine.mjs', 'scripts/bench.mjs', 'scripts/score.mjs', 'bench/js-baseline.mjs']) {
+const LIB_FILES = ['lib/locations.mjs', 'lib/atomic-file.mjs', 'lib/state-store.mjs', 'lib/persona.mjs', 'lib/conversation.mjs', 'lib/meta.mjs', 'lib/tools.mjs', 'lib/http-api.mjs', 'lib/app.mjs'];
+for (const rel of ['index.js', ...LIB_FILES, 'client.template.js', 'client.js', 'engine/bridge.mjs', 'scripts/build.mjs', 'scripts/build-engine.mjs', 'scripts/check.mjs', 'scripts/test-engine.mjs', 'scripts/bench.mjs', 'scripts/score.mjs', 'scripts/stress.mjs', 'bench/js-baseline.mjs']) {
   const r = spawnSync(process.execPath, ['--check', path.join(root, rel)], { encoding: 'utf8' });
   check(`${rel} 语法通过`, r.status === 0, (r.stderr || '').trim().split('\n').slice(0, 2).join(' '));
 }
+
+console.log('[3a/6] 依赖关系分层');
+function staticImportsOf(text) {
+  const specs = [];
+  const re = /^\s*import\s+(?:[^;]*?\s+from\s+)?['"]([^'"]+)['"]/gm;
+  let match;
+  while ((match = re.exec(text))) specs.push(match[1]);
+  return specs;
+}
+// Explicit lower-layer allowlist: a module may import only these relative
+// modules (plus Node builtins where the layer is OS-facing). app.mjs is the
+// single composition root; lower layers never import it or DSH.
+const LAYER_ALLOWLIST = {
+  'lib/locations.mjs': [],
+  'lib/atomic-file.mjs': [],
+  'lib/state-store.mjs': ['./atomic-file.mjs', './locations.mjs'],
+  'lib/persona.mjs': ['./atomic-file.mjs', './locations.mjs'],
+  'lib/conversation.mjs': [],
+  'lib/meta.mjs': [],
+  'lib/tools.mjs': [],
+  'lib/http-api.mjs': [],
+  'lib/app.mjs': ['./http-api.mjs', './conversation.mjs', './locations.mjs', './meta.mjs', './persona.mjs', './state-store.mjs', './tools.mjs', '../engine/bridge.mjs'],
+};
+const NODE_MODULES_ALLOWED = new Set(['lib/locations.mjs', 'lib/atomic-file.mjs', 'lib/app.mjs']);
+for (const [file, allowed] of Object.entries(LAYER_ALLOWLIST)) {
+  const specs = staticImportsOf(readText(file));
+  const relative = specs.filter((spec) => spec.startsWith('.'));
+  const unexpected = relative.filter((spec) => !allowed.includes(spec));
+  check(`分层：${file} 仅依赖允许的下层`, unexpected.length === 0, unexpected.join(', '));
+  const builtins = specs.filter((spec) => spec.startsWith('node:'));
+  const badBuiltins = NODE_MODULES_ALLOWED.has(file) ? [] : builtins;
+  check(`分层：${file} 不越层依赖 Node 内置模块`, badBuiltins.length === 0, badBuiltins.join(', '));
+}
+const appImports = staticImportsOf(readText('lib/app.mjs')).filter((spec) => spec.startsWith('.'));
+check('分层：app.mjs 是唯一装配根，无下层反向导入它', LIB_FILES.filter((file) => file !== 'lib/app.mjs').every((file) => !staticImportsOf(readText(file)).some((spec) => spec.includes('app.mjs'))));
+const indexImports = staticImportsOf(readText('index.js'));
+check('分层：index.js 仅从 lib/app.mjs 导入且不直接碰 Node/WASM/存储', indexImports.length === 1 && indexImports[0] === './lib/app.mjs', indexImports.join(', '));
+check('分层：lib 模块集合与 package.files 对齐', Boolean(pkg?.files?.includes('lib')) && LIB_FILES.every((file) => existsSync(path.join(root, file))));
 
 console.log('[3b/6] Rust/WASM 规则引擎');
 const wasmPath = path.join(root, 'engine', 'sweetfish_engine.wasm');
@@ -371,6 +410,14 @@ if (host) {
       const groundedEntry = groundedState.body.state.personality.history.at(-1);
       check('工具 sweet_fish_grow 可引用真实记忆 id 作为反思依据', grounded.text.includes('基于 1 条真实记忆')
         && Array.isArray(groundedEntry?.sourceMemoryIds) && groundedEntry.sourceMemoryIds.join(',') === nightMemory.id);
+      const tempMem = await callRoute('POST', '/memories', { title: '临时引用', content: '用于测试删除后的来源清理' });
+      await runTool('sweet_fish_grow', { note: '临时反思', memoryIds: [tempMem.body.createdId] });
+      const delGrounded = await callRoute('POST', '/memories/delete', { id: tempMem.body.createdId });
+      const afterDelGrounded = await callRoute('GET', '/state');
+      const lastAfterDel = afterDelGrounded.body.state.personality.history.at(-1);
+      check('API 删除记忆后清理成长记录的 sourceMemoryIds', delGrounded.status === 200
+        && lastAfterDel?.title === '临时反思' && !('sourceMemoryIds' in (lastAfterDel || {}))
+        && !afterDelGrounded.body.state.memories.some((m) => m.id === tempMem.body.createdId));
       const proposed = await runTool('sweet_fish_propose_brain', { text: '我发现自己更喜欢先问清楚再动手。', reason: '真实相处' });
       const brainFile = path.join(tempHome, 'brain.md');
       check('工具 sweet_fish_propose_brain 只生成待确认提案', proposed.text.includes('待主人确认') && !readFileSync(brainFile, 'utf8').includes('先问清楚再动手'));

@@ -80,6 +80,18 @@ struct RetrievalRules {
     recall_weight: f64,
     recency_weight: f64,
     coverage_weight: f64,
+    #[serde(default = "default_fuzzy_coverage_threshold")]
+    fuzzy_coverage_threshold: f64,
+    #[serde(default)]
+    query_stopwords: Vec<String>,
+    #[serde(default)]
+    query_boundaries: Vec<String>,
+    #[serde(default)]
+    query_generic_words: Vec<String>,
+}
+
+fn default_fuzzy_coverage_threshold() -> f64 {
+    0.6
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -945,16 +957,31 @@ fn apply_delete_memory(
     state: &mut State,
     body: Option<&Value>,
 ) -> Result<(), &'static str> {
-    let id = opt_field(body, "id").and_then(Value::as_str);
+    let Some(id) = opt_field(body, "id").and_then(Value::as_str) else {
+        return Err("memory not found");
+    };
     let before = state.memories.len();
-    if let Some(id) = id {
-        state.memories.retain(|memory| memory.id != id);
-    }
+    state.memories.retain(|memory| memory.id != id);
     if state.memories.len() == before {
-        Err("memory not found")
-    } else {
-        Ok(())
+        return Err("memory not found");
     }
+    // A grounded growth note must not keep citing a memory that no longer
+    // exists. Drop the deleted id from sourceMemoryIds (and drop the key when
+    // no sources remain) so the summary's "基于 N 条记忆" stays truthful.
+    for entry in &mut state.personality.history {
+        let Some(object) = entry.as_object_mut() else { continue };
+        let remove_key = match object.get_mut("sourceMemoryIds") {
+            Some(Value::Array(ids)) => {
+                ids.retain(|value| value.as_str().map(|value| value != id).unwrap_or(true));
+                ids.is_empty()
+            }
+            _ => false,
+        };
+        if remove_key {
+            object.remove("sourceMemoryIds");
+        }
+    }
+    Ok(())
 }
 
 fn apply_record_growth(
@@ -980,11 +1007,8 @@ fn apply_record_growth(
             if !state.memories.iter().any(|memory| memory.id == id) {
                 return Err("unknown memory id");
             }
-            if !source_memory_ids.iter().any(|known| known == id) {
+            if source_memory_ids.len() < 20 && !source_memory_ids.iter().any(|known| known == id) {
                 source_memory_ids.push(id.to_string());
-            }
-            if source_memory_ids.len() >= 20 {
-                break;
             }
         }
     }
@@ -1162,11 +1186,142 @@ fn memory_recency(memory: &Memory, now_seconds: Option<i64>, rules: &Rules) -> f
     0.5_f64.powf(age_days / half_life)
 }
 
+/// Split a natural-language query into searchable terms. Punctuation and
+/// question words are removed, while time/attitude boundary words (最近、现在、
+/// 以前、喜欢、下午…) become their own terms so "old vs new" questions keep
+/// their meaning. Without whitespace, Chinese questions used to arrive as one
+/// long term that could never match a memory.
+fn split_query_terms(query: &str, rules: &Rules) -> Vec<(String, bool)> {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in query.chars() {
+        if ch.is_alphanumeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            chunks.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    let mut drops: Vec<&str> = rules.retrieval.query_stopwords.iter().map(String::as_str).collect();
+    drops.sort_by_key(|word| std::cmp::Reverse(word.chars().count()));
+    let mut boundaries: Vec<&str> = rules.retrieval.query_boundaries.iter().map(String::as_str).collect();
+    boundaries.sort_by_key(|word| std::cmp::Reverse(word.chars().count()));
+    let generic: Vec<&str> = rules.retrieval.query_generic_words.iter().map(String::as_str).collect();
+    let mut isolators: Vec<&str> = boundaries.iter().copied().chain(generic.iter().copied()).collect();
+    isolators.sort_by_key(|word| std::cmp::Reverse(word.chars().count()));
+    let mut terms: Vec<(String, bool)> = Vec::new();
+    for chunk in chunks {
+        let mut text = chunk;
+        for word in &isolators {
+            if !word.is_empty() && text.contains(word) {
+                text = text.replace(word, &format!(" {} ", word));
+            }
+        }
+        for word in &drops {
+            if word.is_empty() || !text.contains(word) {
+                continue;
+            }
+            // Leave two-character words alone when dropping a single-character
+            // particle would damage them (e.g. 目的 / 和平).
+            if word.chars().count() <= 1 && text.chars().filter(|ch| !ch.is_whitespace()).count() <= 2 {
+                continue;
+            }
+            text = text.replace(word, " ");
+        }
+        for part in text.split_whitespace() {
+            if part.is_empty() || terms.iter().any(|(known, _)| known == part) {
+                continue;
+            }
+            terms.push((part.to_string(), generic.iter().any(|word| *word == part)));
+            if terms.len() >= 32 {
+                return terms;
+            }
+        }
+    }
+    terms
+}
+
+fn term_bigrams(term: &str) -> Vec<(char, char)> {
+    let chars: Vec<char> = term.chars().collect();
+    let mut pairs = Vec::new();
+    if chars.len() < 2 {
+        return pairs;
+    }
+    for window in chars.windows(2) {
+        let pair = (window[0], window[1]);
+        if !pair.0.is_whitespace() && !pair.1.is_whitespace() && !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    pairs
+}
+
+fn bigram_coverage(pairs: &[(char, char)], field: &str) -> f64 {
+    if pairs.is_empty() {
+        return 0.0;
+    }
+    let chars: Vec<char> = field.chars().collect();
+    if chars.len() < 2 {
+        return 0.0;
+    }
+    let mut hit = 0usize;
+    for pair in pairs {
+        if chars.windows(2).any(|window| window[0] == pair.0 && window[1] == pair.1) {
+            hit += 1;
+        }
+    }
+    hit as f64 / pairs.len() as f64
+}
+
 /// Rank memories by term coverage/relevance, importance, recall reinforcement
 /// and recency decay. Inspired by Generative Agents (importance/relevance/recency)
 /// and MemoryBank (reinforcement/forgetting): terms are matched individually so
 /// evidence spread across memories can still be recalled; newer memories win
 /// conflicts when relevance/importance are close.
+/// Return the per-field relevance contribution of one query term for one
+/// memory: (title, tags, content). Exact substring matches get the full field
+/// weight; long fragments with no exact hit fall back to character-bigram
+/// coverage (e.g. 主人下午爱喝 vs 主人下午喜欢喝).
+fn term_field_weights(
+    term: &str,
+    title_lower: &str,
+    tags_joined: &str,
+    content_lower: &str,
+    weights: &RetrievalRules,
+) -> (f64, f64, f64) {
+    let in_title = title_lower.contains(term);
+    let in_tags = tags_joined.contains(term);
+    let in_content = content_lower.contains(term);
+    if in_title || in_tags || in_content {
+        return (
+            if in_title { weights.field_weights.title } else { 0.0 },
+            if in_tags { weights.field_weights.tags } else { 0.0 },
+            if in_content { weights.field_weights.content } else { 0.0 },
+        );
+    }
+    if term.chars().count() < 3 {
+        return (0.0, 0.0, 0.0);
+    }
+    let pairs = term_bigrams(term);
+    if pairs.len() < 2 {
+        return (0.0, 0.0, 0.0);
+    }
+    let threshold = weights.fuzzy_coverage_threshold.clamp(0.1, 1.0);
+    let title_cov = bigram_coverage(&pairs, title_lower);
+    let tags_cov = bigram_coverage(&pairs, tags_joined);
+    let content_cov = bigram_coverage(&pairs, content_lower);
+    if title_cov.max(tags_cov).max(content_cov) < threshold {
+        return (0.0, 0.0, 0.0);
+    }
+    (
+        if title_cov >= threshold { weights.field_weights.title * title_cov } else { 0.0 },
+        if tags_cov >= threshold { weights.field_weights.tags * tags_cov } else { 0.0 },
+        if content_cov >= threshold { weights.field_weights.content * content_cov } else { 0.0 },
+    )
+}
+
 fn rank_memories(
     state: &State,
     body: Option<&Value>,
@@ -1174,10 +1329,7 @@ fn rank_memories(
     now: &str,
 ) -> (Vec<(usize, f64)>, usize) {
     let query = normalize_trimmed(opt_field(body, "query"), 500).to_lowercase();
-    let terms: Vec<&str> = query
-        .split_whitespace()
-        .filter(|term| !term.is_empty())
-        .collect();
+    let terms = split_query_terms(&query, rules);
     let kind_filter = opt_field(body, "kind")
         .and_then(Value::as_str)
         .unwrap_or("")
@@ -1194,7 +1346,12 @@ fn rank_memories(
     };
     let now_seconds = parse_iso_seconds(now);
     let weights = &rules.retrieval;
-    let mut hits: Vec<(usize, f64)> = Vec::new();
+
+    // Pass 1: match terms per candidate memory and count document frequency so
+    // very common words (主人, 喜欢) do not drown out rare, specific ones.
+    let mut candidates: Vec<(usize, Vec<(f64, f64, f64)>)> = Vec::new();
+    let mut document_frequency: Vec<usize> = vec![0; terms.len()];
+    let has_specific_terms = terms.iter().any(|(_, generic)| !*generic);
     for (index, memory) in state.memories.iter().enumerate() {
         if !kind_filter.is_empty() && !memory.kind.eq_ignore_ascii_case(kind_filter) {
             continue;
@@ -1208,27 +1365,53 @@ fn rank_memories(
         let content_lower = memory.content.to_lowercase();
         let tags_lower: Vec<String> = memory.tags.iter().map(|tag| tag.to_lowercase()).collect();
         let tags_joined = tags_lower.join(" ");
-        let mut term_score = 0.0;
+        let mut matches: Vec<(f64, f64, f64)> = Vec::with_capacity(terms.len());
         let mut matched_terms = 0usize;
-        for term in &terms {
-            let in_title = title_lower.contains(term);
-            let in_tags = tags_joined.contains(term);
-            let in_content = content_lower.contains(term);
-            if in_title || in_tags || in_content {
+        let mut matched_specific = 0usize;
+        for (term_index, (term, generic)) in terms.iter().enumerate() {
+            let (title_score, tags_score, content_score) =
+                term_field_weights(term, &title_lower, &tags_joined, &content_lower, weights);
+            if title_score > 0.0 || tags_score > 0.0 || content_score > 0.0 {
                 matched_terms += 1;
-                if in_title {
-                    term_score += weights.field_weights.title;
+                if !*generic {
+                    matched_specific += 1;
                 }
-                if in_tags {
-                    term_score += weights.field_weights.tags;
-                }
-                if in_content {
-                    term_score += weights.field_weights.content;
-                }
+                document_frequency[term_index] += 1;
+            }
+            matches.push((title_score, tags_score, content_score));
+        }
+        if !terms.is_empty() {
+            // Generic attitude words (喜欢/觉得) may add relevance, but when a
+            // query also has specific terms they cannot satisfy it on their own.
+            let satisfied = if has_specific_terms { matched_specific > 0 } else { matched_terms > 0 };
+            if !satisfied {
+                continue;
             }
         }
-        if !terms.is_empty() && matched_terms == 0 {
-            continue;
+        candidates.push((index, matches));
+    }
+
+    // BM25-style inverse document frequency: terms present in almost every
+    // memory (主人) approach zero while rare, distinguishing terms (下午, 生日)
+    // get high weight.
+    let total_memories = state.memories.len().max(1) as f64;
+    let idf: Vec<f64> = document_frequency
+        .iter()
+        .map(|&df| {
+            (((total_memories - df as f64 + 0.5) / (df as f64 + 0.5) + 1.0).ln()).max(0.0)
+        })
+        .collect();
+
+    let mut hits: Vec<(usize, f64)> = Vec::new();
+    for (index, matches) in candidates {
+        let memory = &state.memories[index];
+        let mut term_score = 0.0;
+        let mut matched_terms = 0usize;
+        for (term_index, (title_score, tags_score, content_score)) in matches.iter().enumerate() {
+            if *title_score > 0.0 || *tags_score > 0.0 || *content_score > 0.0 {
+                matched_terms += 1;
+                term_score += (title_score + tags_score + content_score) * idf[term_index];
+            }
         }
         let recency = memory_recency(memory, now_seconds, rules);
         let importance_norm = (memory.importance as f64 / 5.0).clamp(0.0, 1.0);

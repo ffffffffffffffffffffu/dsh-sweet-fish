@@ -1,6 +1,6 @@
 [package]
 name = "sweetfish-engine"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Sweet Fish rules engine: data-driven state, mood, memory and persona rules compiled to WebAssembly"
 license = "MIT"
