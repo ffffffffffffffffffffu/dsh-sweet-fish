@@ -26,10 +26,19 @@ State lives locally at `$DSH_HOME/sweet-fish/state.json`; model-bound persona/co
 ### Agent tools and growth
 
 - Conversation context now includes the active persona, a compact current-state summary (mood, forming traits, recent growth, top memories) and short tool guidance.
-- Sweet Fish can call five Agent tools: `sweet_fish_remember` (save a memory), `sweet_fish_recall` (search memories), `sweet_fish_feel` (record current mood), `sweet_fish_grow` (append a growth note and optionally nudge a trait) and `sweet_fish_propose_brain` (propose a brain.md addition).
+- Sweet Fish can call five Agent tools: `sweet_fish_remember` (save a memory), `sweet_fish_recall` (search memories), `sweet_fish_feel` (record current mood), `sweet_fish_grow` (append a growth note, optionally cite real memory IDs as reflection sources and nudge a trait) and `sweet_fish_propose_brain` (propose a brain.md addition).
 - `brain.md` growth is proposal-based: the proposal tool only stores a pending suggestion in `$DSH_HOME/sweet-fish/brain-proposal.json`; the owner confirms it on the Personality tab before it is appended to the personal `brain.md`. Discarding leaves the file untouched.
 - State and proposals stay in local files (`mode 0600` where supported). Corrupt state files are first copied to `state.json.corrupt-*` before the Host falls back to defaults. If persistence fails, the resident engine state is rolled back to the durable file.
 - **Privacy boundary:** growth state stays on this computer, but when persona injection is on, the active `brain.md` text and state summary are sent to the model provider you selected as conversation context. The plugin itself makes no network request and does not upload files.
+
+### Memory ranking & local score benchmark (v1.5.1 candidate)
+
+- `sweet_fish_recall` now ranks memories by per-term relevance (title / tags / content weights), importance, recall reinforcement count and recency decay (30-day half-life); calling it marks returned memories as recalled. Evidence spread across several memories can be recalled; newer conflicting preferences outrank stale ones; no-match queries still return an empty list.
+- Memories can be edited in the Memory tab or via `POST /api/sweet-fish/memories/update` (Rust `state_update_memory`): content, title, kind, tags, importance and emotion update while id, createdAt and recall metadata stay intact; the memory map paginates 32 nodes per page. `GET /api/sweet-fish/export` / the Settings tab downloads a local JSON backup of state only (no persona text, brain.md or keys).
+- `sweet_fish_grow` accepts optional `memoryIds`; every id must exist in local memory, duplicates are dropped, and the summary shows `（基于 N 条记忆）`. The conversation summary also lists the last three emotion records (old → new).
+- The conversation summary only presents traits at confidence ≥ 0.25 and includes identity/companionship boundary guidance (do not pretend to be human; do not turn companionship into dependency or exclusivity).
+- `node scripts/score.mjs` runs a deterministic local 17-case memory score (inspired by LongMemEval / LoCoMo / Generative Agents / MemoryBank / PersonaGym / dynamic persona coherence) and persona checks; results go to `bench/SCORES.md`. It is a local, inspectable suite — **not** an official leaderboard run.
+- Current local score: Recall@5 0.714 → 1.000, Top-1 0.429 → 1.000, MRR 0.571 → 1.000, abstention 1.000 → 1.000; recall reinforcement PASS; persona checks 8/8; behavior checks (memory edit, grounded growth, emotion trend) 4/4; all gates pass.
 
 ### Notes
 
@@ -67,9 +76,10 @@ The packaged `engine/sweetfish_engine.wasm` is shipped, so users do not need Rus
 
 ```bash
 node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release + copy wasm
-node scripts/test-engine.mjs    # 80 engine checks: operator cases + 1000 random diffs + 80 resident-state sequences + search/growth/summary
-node scripts/check.mjs          # repository self-check (116 checks)
+node scripts/test-engine.mjs    # 91 engine checks: operator cases + 1000 random diffs + 80 resident-state sequences + search/edit/growth/summary
+node scripts/check.mjs          # repository self-check (121 checks)
 node scripts/bench.mjs          # Rust/WASM vs JS baseline benchmark → bench/RESULTS.md
+node scripts/score.mjs          # local memory/persona score benchmark → bench/SCORES.md
 ```
 
 Current benchmark: the resident-state Rust engine is faster than the old JS path on all 12 state operations (about 2.0–2.6×), and about 3.1–4.0× faster than the previous stateless Rust engine. Persona parsing is still a tiny stateless call (microseconds; JS slightly faster there). See `bench/RESULTS.md` for the full table and method.
@@ -80,7 +90,7 @@ Current benchmark: the resident-state Rust engine is faster than the old JS path
 
 ```bash
 node scripts/build.mjs   # rebuild client.js
-node scripts/check.mjs   # run the self-check (116 checks)
+node scripts/check.mjs   # run the self-check (121 checks)
 ```
 
 CI (`.github/workflows/ci.yml`) rebuilds the Rust engine on Ubuntu with Rust 1.100.1, runs the engine tests, the repository self-check and a quick benchmark.
@@ -113,10 +123,19 @@ Sweet Fish 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harnes
 ### 能记住、能成长的鱼
 
 - 对话上下文现在包含当前人格、简短的当前状态摘要（心情、已形成的倾向、最近成长、最重要的记忆）以及工具使用指引。
-- 鱼可以调用 5 个 Agent 工具：`sweet_fish_remember`（保存记忆）、`sweet_fish_recall`（搜索记忆）、`sweet_fish_feel`（记录此刻心情）、`sweet_fish_grow`（记成长并可选微调一个倾向）、`sweet_fish_propose_brain`（提议更新 brain.md）。
+- 鱼可以调用 5 个 Agent 工具：`sweet_fish_remember`（保存记忆）、`sweet_fish_recall`（搜索记忆）、`sweet_fish_feel`（记录此刻心情）、`sweet_fish_grow`（记成长，可选引用真实记忆 id 作为反思依据，并微调一个倾向）、`sweet_fish_propose_brain`（提议更新 brain.md）。
 - `brain.md` 的成长采用“先提议、主人确认再写入”：提议只会写到 `$DSH_HOME/sweet-fish/brain-proposal.json`，主人在面板「性格」页点确认后才会追加到个人 `brain.md`；丢弃不会改文件。
 - 损坏的 `state.json` 会先备份成 `state.json.corrupt-*` 再回退默认状态；写盘失败时会把常驻引擎状态回滚到磁盘上的旧版本，不会让没落盘的改动混进后续请求。
 - **隐私边界：** 成长数据留在本机；但开启人格注入时，当前 `brain.md` 和状态摘要会作为对话上下文发送给你选择的模型服务商；插件自身不发起网络请求，也不上传文件。状态与提案文件在支持的平台上使用仅所有者可读写的权限。
+
+### 记忆排序与本机跑分（v1.5.1 候选）
+
+- `sweet_fish_recall` 现在会综合每个查询词在标题 / 标签 / 正文里的权重、重要度、被想起次数和时效衰减（半衰期 30 天）排序；调用时会把返回的记忆标记为“被想起”。跨多条记忆的证据也能分别召回；新旧偏好冲突时更新的偏好排前；没有匹配时仍返回空列表。
+- 记忆可以在「记忆」页直接编辑，或调用 `POST /api/sweet-fish/memories/update`（Rust `state_update_memory`）：更新内容、标题、类型、标签、重要度和情绪，保留 id、createdAt 和回忆元数据；记忆星图每页显示 32 个节点并支持翻页。`GET /api/sweet-fish/export` / 设置页可下载只包含本机状态的 JSON 备份（不含人格原文、brain.md 或密钥）。
+- `sweet_fish_grow` 支持可选 `memoryIds`：每个 id 必须是本机真实存在的记忆，重复项会去重，摘要会标注 `（基于 N 条记忆）`；对话摘要也会列出最近 3 条情绪记录（旧→新）。
+- 对话摘要只展示置信度 ≥ 0.25 的性格倾向，并加入稳定身份和陪伴边界提示（不假装人类、不把陪伴变成依赖或排他承诺）。
+- `node scripts/score.mjs` 运行 17 个确定性记忆用例和人格检查（灵感来自 LongMemEval / LoCoMo / Generative Agents / MemoryBank / PersonaGym / dynamic persona coherence），结果写入 `bench/SCORES.md`；它是本机可检查的小基准，**不是**官方榜单成绩。
+- 当前本机跑分：Recall@5 0.714 → 1.000，Top-1 0.429 → 1.000，MRR 0.571 → 1.000，拒答 1.000 → 1.000；回忆强化 PASS；人格检查 8/8；行为检查（记忆编辑、真实记忆引用、情绪趋势）4/4；全部门槛通过。
 
 ### 说明
 
@@ -154,9 +173,10 @@ Q 版设计（v1.1.0 起）：
 
 ```bash
 node scripts/build-engine.mjs   # cargo build --target wasm32-unknown-unknown --release 并复制 wasm
-node scripts/test-engine.mjs    # 80 项引擎检查：算子用例 + 1000 个随机差分 + 80 条常驻状态序列 + 搜索/成长/摘要
-node scripts/check.mjs          # 仓库自检（116 项）
+node scripts/test-engine.mjs    # 91 项引擎检查：算子用例 + 1000 个随机差分 + 80 条常驻状态序列 + 搜索/编辑/成长/摘要
+node scripts/check.mjs          # 仓库自检（121 项）
 node scripts/bench.mjs          # Rust/WASM 对比 JS 基线的性能测试 → bench/RESULTS.md
+node scripts/score.mjs          # 本机记忆/人格跑分基准 → bench/SCORES.md
 ```
 
 当前基准：状态常驻 Rust 引擎在全部 12 项状态操作上都比旧 JS 路径更快（约 2.0–2.6×），比上一版无状态 Rust 引擎快约 3.1–4.0×。人格解析仍是无状态的小调用（微秒级，JS 略快）。完整表格与测试方法见 `bench/RESULTS.md`。
@@ -167,7 +187,7 @@ node scripts/bench.mjs          # Rust/WASM 对比 JS 基线的性能测试 → 
 
 ```bash
 node scripts/build.mjs   # 重建 client.js
-node scripts/check.mjs   # 跑自检（116 项）
+node scripts/check.mjs   # 跑自检（121 项）
 ```
 
 CI（`.github/workflows/ci.yml`）会在 Ubuntu 上用 Rust 1.100.1 重建引擎，跑引擎测试、仓库自检和快速基准。

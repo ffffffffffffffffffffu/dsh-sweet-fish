@@ -65,6 +65,24 @@ struct GrowthRules {
 }
 
 #[derive(Deserialize, Serialize, Clone)]
+struct FieldWeights {
+    title: f64,
+    tags: f64,
+    content: f64,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct RetrievalRules {
+    recency_half_life_days: f64,
+    field_weights: FieldWeights,
+    importance_weight: f64,
+    recall_weight: f64,
+    recency_weight: f64,
+    coverage_weight: f64,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct SummaryRules {
     heading: String,
@@ -72,6 +90,9 @@ struct SummaryRules {
     memory_title_chars: usize,
     memory_content_chars: usize,
     max_growth_history: usize,
+    min_trait_confidence: f64,
+    identity_note: String,
+    relationship_guide: String,
     tools_guide: String,
 }
 
@@ -88,6 +109,7 @@ struct Rules {
     memory_title_fallback: String,
     traits: Vec<String>,
     settings: Vec<String>,
+    retrieval: RetrievalRules,
     growth: GrowthRules,
     summary: SummaryRules,
     persona: PersonaRules,
@@ -686,6 +708,8 @@ fn engine_info(rules: &Rules) -> Value {
             "state_recall_memory",
             "state_delete_memory",
             "state_search_memories",
+            "state_recall_memories",
+            "state_update_memory",
             "state_record_growth"
         ]
     })
@@ -749,9 +773,16 @@ struct TextResponse {
 }
 
 #[derive(Serialize)]
+struct MemoryHit<'a> {
+    #[serde(flatten)]
+    memory: &'a Memory,
+    score: f64,
+}
+
+#[derive(Serialize)]
 struct MemorySearchResponse<'a> {
     ok: bool,
-    memories: Vec<&'a Memory>,
+    memories: Vec<MemoryHit<'a>>,
     total: usize,
 }
 
@@ -936,6 +967,27 @@ fn apply_record_growth(
     if note.is_empty() {
         return Err("growth note is required");
     }
+    // Generative-Agents-style reflection grounded in real memories: optional
+    // memoryIds must point at memories that actually exist in this state.
+    let mut source_memory_ids: Vec<String> = Vec::new();
+    if let Some(Value::Array(items)) = opt_field(body, "memoryIds") {
+        for item in items {
+            let Some(id) = item.as_str() else { continue };
+            let id = id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            if !state.memories.iter().any(|memory| memory.id == id) {
+                return Err("unknown memory id");
+            }
+            if !source_memory_ids.iter().any(|known| known == id) {
+                source_memory_ids.push(id.to_string());
+            }
+            if source_memory_ids.len() >= 20 {
+                break;
+            }
+        }
+    }
     let title = js_slice(&note, rules.growth.title_max_chars);
     let stage = match opt_field(body, "stage").and_then(Value::as_str) {
         Some(value) if matches!(value, "seed" | "forming" | "grown") => Some(value.to_string()),
@@ -984,19 +1036,152 @@ fn apply_record_growth(
     entry.insert("at".to_string(), Value::String(now.to_string()));
     entry.insert("title".to_string(), Value::String(title));
     entry.insert("note".to_string(), Value::String(note));
+    if !source_memory_ids.is_empty() {
+        entry.insert(
+            "sourceMemoryIds".to_string(),
+            Value::Array(source_memory_ids.into_iter().map(Value::String).collect()),
+        );
+    }
     state.personality.history.push(Value::Object(entry));
     truncate_last(&mut state.personality.history, rules.limits.max_trait_history);
     Ok(())
 }
 
-fn search_memories<'a>(
-    state: &'a State,
+fn apply_update_memory(
+    state: &mut State,
     body: Option<&Value>,
     rules: &Rules,
-) -> (Vec<&'a Memory>, usize) {
-    let query = normalize_trimmed(opt_field(body, "query"), 200).to_lowercase();
-    let terms: Vec<&str> = query.split_whitespace().filter(|term| !term.is_empty()).collect();
-    let kind_filter = opt_field(body, "kind").and_then(Value::as_str).unwrap_or("").trim();
+    _now: &str,
+) -> Result<(), &'static str> {
+    let Some(id) = opt_field(body, "id").and_then(Value::as_str) else {
+        return Err("memory not found");
+    };
+    let Some(index) = state.memories.iter().position(|memory| memory.id == id) else {
+        return Err("memory not found");
+    };
+    let current = state.memories[index].clone();
+    let content = match opt_field(body, "content") {
+        None => current.content.clone(),
+        Some(_) => {
+            let value = normalize_trimmed(opt_field(body, "content"), rules.limits.max_content_chars);
+            if value.is_empty() {
+                return Err("memory content is required");
+            }
+            value
+        }
+    };
+    let title = match opt_field(body, "title") {
+        None => current.title.clone(),
+        Some(_) => {
+            let value = normalize_trimmed(opt_field(body, "title"), rules.limits.max_title_chars);
+            if value.is_empty() {
+                js_slice(first_line(&content), rules.limits.title_fallback_chars)
+            } else {
+                value
+            }
+        }
+    };
+    let kind = match opt_field(body, "kind") {
+        None => current.kind.clone(),
+        Some(value) => match value.as_str() {
+            Some(text) if rules.memory_kinds.iter().any(|kind| kind == text) => text.to_string(),
+            _ => return Err("unknown memory kind"),
+        },
+    };
+    let emotion = match opt_field(body, "emotion") {
+        None => current.emotion.clone(),
+        Some(value) => match value.as_str() {
+            Some(text) if rules.moods.contains_key(text) => text.to_string(),
+            _ => return Err("unknown mood"),
+        },
+    };
+    let tags = match opt_field(body, "tags") {
+        None => current.tags.clone(),
+        Some(_) => normalize_tags(opt_field(body, "tags"), rules),
+    };
+    let importance = match opt_field(body, "importance") {
+        None => current.importance,
+        Some(value) => clamp(
+            Some(value),
+            rules.limits.importance_min,
+            rules.limits.importance_max,
+            current.importance as f64,
+        )
+        .round() as i64,
+    };
+    let memory = &mut state.memories[index];
+    memory.title = title;
+    memory.content = content;
+    memory.kind = kind;
+    memory.tags = tags;
+    memory.importance = importance;
+    memory.emotion = emotion;
+    Ok(())
+}
+
+fn parse_iso_seconds(text: &str) -> Option<i64> {
+    let value = text.trim();
+    if value.len() < 19 {
+        return None;
+    }
+    let year: i64 = value.get(0..4)?.parse().ok()?;
+    let month: i64 = value.get(5..7)?.parse().ok()?;
+    let day: i64 = value.get(8..10)?.parse().ok()?;
+    let hour: i64 = value.get(11..13)?.parse().ok()?;
+    let minute: i64 = value.get(14..16)?.parse().ok()?;
+    let second: i64 = value.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days from civil (Gregorian calendar, 1970-01-01 = 0). Timestamps written
+    // by the Host are UTC (`toISOString()`), so no timezone conversion is needed.
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + hour * 3600 + minute * 60 + second)
+}
+
+fn memory_recency(memory: &Memory, now_seconds: Option<i64>, rules: &Rules) -> f64 {
+    let reference = memory
+        .last_recalled_at
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&memory.created_at);
+    let Some(then_seconds) = parse_iso_seconds(reference) else {
+        return 0.5;
+    };
+    let Some(now_seconds) = now_seconds else {
+        return 0.5;
+    };
+    let age_days = ((now_seconds - then_seconds) as f64 / 86400.0).max(0.0);
+    let half_life = rules.retrieval.recency_half_life_days.max(0.1);
+    0.5_f64.powf(age_days / half_life)
+}
+
+/// Rank memories by term coverage/relevance, importance, recall reinforcement
+/// and recency decay. Inspired by Generative Agents (importance/relevance/recency)
+/// and MemoryBank (reinforcement/forgetting): terms are matched individually so
+/// evidence spread across memories can still be recalled; newer memories win
+/// conflicts when relevance/importance are close.
+fn rank_memories(
+    state: &State,
+    body: Option<&Value>,
+    rules: &Rules,
+    now: &str,
+) -> (Vec<(usize, f64)>, usize) {
+    let query = normalize_trimmed(opt_field(body, "query"), 500).to_lowercase();
+    let terms: Vec<&str> = query
+        .split_whitespace()
+        .filter(|term| !term.is_empty())
+        .collect();
+    let kind_filter = opt_field(body, "kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let tag_filter = opt_field(body, "tag")
         .and_then(Value::as_str)
         .map(|value| value.trim().to_lowercase())
@@ -1007,51 +1192,89 @@ fn search_memories<'a>(
     } else {
         rules.summary.max_memories.max(1)
     };
-    let mut hits: Vec<&Memory> = state
-        .memories
-        .iter()
-        .filter(|memory| {
-            if !kind_filter.is_empty() && !memory.kind.eq_ignore_ascii_case(kind_filter) {
-                return false;
+    let now_seconds = parse_iso_seconds(now);
+    let weights = &rules.retrieval;
+    let mut hits: Vec<(usize, f64)> = Vec::new();
+    for (index, memory) in state.memories.iter().enumerate() {
+        if !kind_filter.is_empty() && !memory.kind.eq_ignore_ascii_case(kind_filter) {
+            continue;
+        }
+        if let Some(tag) = &tag_filter {
+            if !memory.tags.iter().any(|item| item.to_lowercase() == *tag) {
+                continue;
             }
-            if let Some(tag) = &tag_filter {
-                if !memory.tags.iter().any(|item| item.to_lowercase() == *tag) {
-                    return false;
+        }
+        let title_lower = memory.title.to_lowercase();
+        let content_lower = memory.content.to_lowercase();
+        let tags_lower: Vec<String> = memory.tags.iter().map(|tag| tag.to_lowercase()).collect();
+        let tags_joined = tags_lower.join(" ");
+        let mut term_score = 0.0;
+        let mut matched_terms = 0usize;
+        for term in &terms {
+            let in_title = title_lower.contains(term);
+            let in_tags = tags_joined.contains(term);
+            let in_content = content_lower.contains(term);
+            if in_title || in_tags || in_content {
+                matched_terms += 1;
+                if in_title {
+                    term_score += weights.field_weights.title;
+                }
+                if in_tags {
+                    term_score += weights.field_weights.tags;
+                }
+                if in_content {
+                    term_score += weights.field_weights.content;
                 }
             }
-            if terms.is_empty() {
-                return true;
-            }
-            let haystack = format!(
-                "{}\n{}\n{}",
-                memory.title.to_lowercase(),
-                memory.content.to_lowercase(),
-                memory
-                    .tags
-                    .iter()
-                    .map(|tag| tag.to_lowercase())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
-            terms.iter().all(|term| haystack.contains(term))
-        })
-        .collect();
+        }
+        if !terms.is_empty() && matched_terms == 0 {
+            continue;
+        }
+        let recency = memory_recency(memory, now_seconds, rules);
+        let importance_norm = (memory.importance as f64 / 5.0).clamp(0.0, 1.0);
+        let recall_boost = (1.0 + memory.recall_count.max(0) as f64).ln();
+        let coverage = if terms.is_empty() {
+            1.0
+        } else {
+            matched_terms as f64 / terms.len() as f64
+        };
+        let score = term_score
+            + weights.coverage_weight * coverage
+            + weights.importance_weight * importance_norm
+            + weights.recall_weight * recall_boost
+            + weights.recency_weight * recency;
+        hits.push((index, score));
+    }
     let total = hits.len();
     hits.sort_by(|a, b| {
-        b.importance
-            .cmp(&a.importance)
-            .then_with(|| b.recall_count.cmp(&a.recall_count))
-            .then_with(|| b.created_at.cmp(&a.created_at))
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| state.memories[b.0].created_at.cmp(&state.memories[a.0].created_at))
     });
     hits.truncate(limit);
     (hits, total)
+}
+
+fn search_hits<'a>(
+    state: &'a State,
+    ranked: &[(usize, f64)],
+) -> Vec<MemoryHit<'a>> {
+    ranked
+        .iter()
+        .filter_map(|(index, score)| {
+            state.memories.get(*index).map(|memory| MemoryHit {
+                memory,
+                score: *score,
+            })
+        })
+        .collect()
 }
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn build_state_summary(state: &State, rules: &Rules) -> String {
+fn build_state_summary(state: &State, rules: &Rules, now: &str) -> String {
     let summary = &rules.summary;
     let mut out = String::new();
     out.push_str(&summary.heading);
@@ -1074,6 +1297,17 @@ fn build_state_summary(state: &State, rules: &Rules) -> String {
     } else {
         out.push_str("- 当前情绪：还没有记录，保持平静的初始状态。\n");
     }
+    if !state.emotion.history.is_empty() {
+        let skip = state.emotion.history.len().saturating_sub(3);
+        let trend: Vec<&str> = state
+            .emotion
+            .history
+            .iter()
+            .skip(skip)
+            .map(|event| event.id.as_str())
+            .collect();
+        out.push_str(&format!("- 最近情绪记录（旧→新）：{}\n", trend.join(" → ")));
+    }
     let stage_label = match state.personality.stage.as_str() {
         "grown" => "已成长",
         "forming" => "形成中",
@@ -1088,10 +1322,10 @@ fn build_state_summary(state: &State, rules: &Rules) -> String {
         .personality
         .traits
         .iter()
-        .filter(|trait_item| trait_item.confidence > 0.0)
+        .filter(|trait_item| trait_item.confidence >= summary.min_trait_confidence)
         .collect();
     if formed.is_empty() {
-        out.push_str("- 性格倾向：还没有形成明显倾向（保持初始状态）。\n");
+        out.push_str("- 性格倾向：还没有形成稳定倾向（保持初始状态）。\n");
     } else {
         let parts: Vec<String> = formed
             .iter()
@@ -1118,12 +1352,18 @@ fn build_state_summary(state: &State, rules: &Rules) -> String {
             .iter()
             .skip(skip)
             .filter_map(|item| {
-                obj_field(item, "title")
+                let text = obj_field(item, "title")
                     .and_then(Value::as_str)
                     .or_else(|| obj_field(item, "note").and_then(Value::as_str))
                     .map(one_line)
-                    .filter(|text| !text.is_empty())
-                    .map(|text| js_slice(&text, 100))
+                    .filter(|text| !text.is_empty())?;
+                let mut result = js_slice(&text, 100);
+                if let Some(Value::Array(ids)) = obj_field(item, "sourceMemoryIds") {
+                    if !ids.is_empty() {
+                        result.push_str(&format!("（基于 {} 条记忆）", ids.len()));
+                    }
+                }
+                Some(result)
             })
             .collect();
         if !notes.is_empty() {
@@ -1134,15 +1374,11 @@ fn build_state_summary(state: &State, rules: &Rules) -> String {
     if state.memories.is_empty() {
         out.push_str("  - 还没有记忆。\n");
     } else {
-        let mut top: Vec<&Memory> = state.memories.iter().collect();
-        top.sort_by(|a, b| {
-            b.importance
-                .cmp(&a.importance)
-                .then_with(|| b.recall_count.cmp(&a.recall_count))
-                .then_with(|| b.created_at.cmp(&a.created_at))
-        });
-        top.truncate(summary.max_memories);
-        for memory in top {
+        let (ranked, _) = rank_memories(state, None, rules, now);
+        for (index, _) in ranked {
+            let Some(memory) = state.memories.get(index) else {
+                continue;
+            };
             let title = js_slice(&one_line(&memory.title), summary.memory_title_chars);
             let content = js_slice(&one_line(&memory.content), summary.memory_content_chars);
             let tags = if memory.tags.is_empty() {
@@ -1156,6 +1392,10 @@ fn build_state_summary(state: &State, rules: &Rules) -> String {
             ));
         }
     }
+    out.push('\n');
+    out.push_str(&summary.identity_note);
+    out.push('\n');
+    out.push_str(&summary.relationship_guide);
     out.push('\n');
     out.push_str(&summary.tools_guide);
     out
@@ -1275,12 +1515,35 @@ fn handle_request(request: &Value, rules: &Rules) -> Vec<u8> {
             Err(message) => error_response(404, message),
         }),
         "state_search_memories" => with_state(rules, |state| {
-            let (memories, total) = search_memories(state, body, rules);
+            let (ranked, total) = rank_memories(state, body, rules, now);
+            let memories = search_hits(state, &ranked);
             to_bytes(&MemorySearchResponse {
                 ok: true,
                 memories,
                 total,
             })
+        }),
+        "state_recall_memories" => with_state(rules, |state| {
+            let (ranked, total) = rank_memories(state, body, rules, now);
+            for (index, _) in &ranked {
+                if let Some(memory) = state.memories.get_mut(*index) {
+                    memory.recall_count = memory.recall_count.saturating_add(1);
+                    memory.last_recalled_at = Some(now.to_string());
+                }
+            }
+            let memories = search_hits(state, &ranked);
+            to_bytes(&MemorySearchResponse {
+                ok: true,
+                memories,
+                total,
+            })
+        }),
+        "state_update_memory" => with_state(rules, |state| {
+            match apply_update_memory(state, body, rules, now) {
+                Ok(()) => ok_state(state),
+                Err(message) if message == "memory not found" => error_response(404, message),
+                Err(message) => error_response(400, message),
+            }
         }),
         "state_record_growth" => with_state(rules, |state| {
             match apply_record_growth(state, body, rules, now) {
@@ -1290,7 +1553,7 @@ fn handle_request(request: &Value, rules: &Rules) -> Vec<u8> {
         }),
         "context_summary" => {
             let state = normalize_state(state_value, rules, now);
-            let text = build_state_summary(&state, rules);
+            let text = build_state_summary(&state, rules, now);
             to_bytes(&TextResponse { ok: true, text })
         }
         "persona_seed_plan" => {

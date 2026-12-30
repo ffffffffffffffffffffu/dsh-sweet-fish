@@ -40,14 +40,15 @@ window.__ModuleLoader__.load({
       checkin_button: '记下这一刻', checkin_saved: '记下了这一刻。',
       history_title: '情绪天气', history_empty: '还没有情绪记录。',
       memory_title: '记忆库', memory_desc: '只有值得留下的才存进来。每条记忆都带着被记下时的情绪、重要度和标签。',
-      memory_add: '记一条', memory_cancel: '取消', memory_form_title: '新记忆',
+      memory_add: '记一条', memory_cancel: '取消', memory_form_title: '新记忆', memory_form_edit_title: '编辑记忆',
       mem_title_label: '标题', mem_title_ph: '一句话概括（可留空）', mem_content_label: '内容', mem_content_ph: '发生了什么？当时的感受是什么？',
       mem_kind_label: '类型', mem_tags_label: '标签（用逗号分隔）', mem_tags_ph: '例如：主人，约定', mem_importance_label: '重要度', mem_emotion_label: '关联情绪',
-      mem_save: '收藏这条记忆', mem_saved: '记忆已收藏。', mem_deleted: '记忆已删除。', mem_recalled: '又想起了一次。',
-      mem_delete: '删除', mem_delete_confirm: '确认删除？', mem_recall: '想起一次',
+      mem_save: '收藏这条记忆', mem_update: '保存修改', mem_saved: '记忆已收藏。', mem_updated: '记忆已更新。', mem_deleted: '记忆已删除。', mem_recalled: '又想起了一次。',
+      mem_delete: '删除', mem_delete_confirm: '确认删除？', mem_recall: '想起一次', memory_edit: '编辑',
+      export_title: '导出备份', export_desc: '把本机保存的状态（情绪、性格、记忆、设置）导出成一个 JSON 文件。不包含 brain.md、人格原文或 API 密钥。', export_button: '导出 JSON 备份', export_done: '备份已开始下载。',
       search_ph: '搜索记忆…', filter_all: '全部', memory_empty_title: '还没有记忆', memory_empty_desc: '从第一条开始吧。你可以在这里手记，之后她会在相处中自己挑重要的留下来。',
       memory_no_match: '没有匹配的记忆。', memory_count: '条记忆', memory_select_hint: '点星图上的节点，或从下面的列表里选一条记忆。',
-      graph_title: '记忆星图', graph_hint: '节点大小＝重要度，连线＝共同标签。', memory_list_title: '记忆列表', memory_detail_title: '这条记忆',
+      graph_title: '记忆星图', graph_hint: '节点大小＝重要度，连线＝共同标签。', graph_page_prev: '上一页', graph_page_next: '下一页', memory_list_title: '记忆列表', memory_detail_title: '这条记忆',
       created_at: '记于', tags_label: '标签', importance_label: '重要度', mood_label: '情绪', recall_label: '被想起',
       kind_fact: '事实', kind_event: '事件', kind_preference: '偏好', kind_thought: '想法', kind_moment: '时刻'
     };
@@ -79,14 +80,15 @@ window.__ModuleLoader__.load({
       checkin_button: 'Record this moment', checkin_saved: 'Recorded.',
       history_title: 'Emotional weather', history_empty: 'No emotional check-ins yet.',
       memory_title: 'Memory library', memory_desc: 'Only what is worth keeping gets stored. Each memory carries the mood, importance and tags from when it was written.',
-      memory_add: 'New memory', memory_cancel: 'Cancel', memory_form_title: 'New memory',
+      memory_add: 'New memory', memory_cancel: 'Cancel', memory_form_title: 'New memory', memory_form_edit_title: 'Edit memory',
       mem_title_label: 'Title', mem_title_ph: 'One-line summary (optional)', mem_content_label: 'Content', mem_content_ph: 'What happened? How did it feel?',
       mem_kind_label: 'Kind', mem_tags_label: 'Tags (comma separated)', mem_tags_ph: 'e.g. Master, promise', mem_importance_label: 'Importance', mem_emotion_label: 'Linked mood',
-      mem_save: 'Keep this memory', mem_saved: 'Memory saved.', mem_deleted: 'Memory deleted.', mem_recalled: 'Recalled once more.',
-      mem_delete: 'Delete', mem_delete_confirm: 'Confirm delete?', mem_recall: 'Recall once',
+      mem_save: 'Keep this memory', mem_update: 'Save changes', mem_saved: 'Memory saved.', mem_updated: 'Memory updated.', mem_deleted: 'Memory deleted.', mem_recalled: 'Recalled once more.',
+      mem_delete: 'Delete', mem_delete_confirm: 'Confirm delete?', mem_recall: 'Recall once', memory_edit: 'Edit',
+      export_title: 'Export backup', export_desc: 'Export the state stored on this computer (emotion, personality, memories, settings) as a JSON file. It does not include brain.md, persona text or API keys.', export_button: 'Download JSON backup', export_done: 'Backup download started.',
       search_ph: 'Search memories...', filter_all: 'All', memory_empty_title: 'No memories yet', memory_empty_desc: 'Start with the first one. You can write it here; later she will choose what matters by herself.',
       memory_no_match: 'No matching memories.', memory_count: 'memories', memory_select_hint: 'Click a node in the map or pick a memory from the list.',
-      graph_title: 'Memory map', graph_hint: 'Node size = importance; links = shared tags.', memory_list_title: 'Memories', memory_detail_title: 'Selected memory',
+      graph_title: 'Memory map', graph_hint: 'Node size = importance; links = shared tags.', graph_page_prev: 'Prev', graph_page_next: 'Next', memory_list_title: 'Memories', memory_detail_title: 'Selected memory',
       created_at: 'Created', tags_label: 'Tags', importance_label: 'Importance', mood_label: 'Mood', recall_label: 'Recalled',
       kind_fact: 'Fact', kind_event: 'Event', kind_preference: 'Preference', kind_thought: 'Thought', kind_moment: 'Moment'
     };
@@ -224,6 +226,8 @@ window.__ModuleLoader__.load({
 .sf-graph-card{padding:10px 10px 6px;border:1px solid var(--dsw-alias-border-l1,rgba(148,163,184,.22));border-radius:14px;background:radial-gradient(circle at 50% 44%,rgba(56,189,248,.12),transparent 58%),var(--dsw-alias-bg-layer-2,rgba(12,22,38,.55));overflow:hidden;}
 .sf-graph{display:block;width:100%;height:auto;min-height:260px;}
 .sf-graph-hint{font-size:11.5px;color:var(--dsw-alias-label-secondary,#94a3b8);padding:0 6px 6px;}
+.sf-graph-page{appearance:none;border:1px solid var(--dsw-alias-border-l1,rgba(148,163,184,.3));background:transparent;color:inherit;border-radius:7px;padding:2px 8px;font:inherit;font-size:11px;cursor:pointer;}
+.sf-graph-page:disabled{opacity:.4;cursor:default;}
 .sf-mem-list{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto;padding-right:2px;}
 .sf-mem-row{display:flex;align-items:center;gap:8px;width:100%;text-align:left;appearance:none;border:1px solid transparent;background:transparent;color:inherit;border-radius:10px;padding:7px 8px;cursor:pointer;font:inherit;}
 .sf-mem-row:hover{background:var(--dsw-alias-bg-layer-2,rgba(148,163,184,.08));}
@@ -407,6 +411,11 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sf-info-row' }, h('span', { className: 'sf-info-label' }, t('data_file')), h('span', { className: 'sf-info-value' }, meta.dataPath))
           ),
           h('div', { style: { marginTop: 12 } }, h('div', { className: 'sf-info-row' }, h('span', { className: 'sf-info-label' }, t('persona_text_title')), h('span', { className: 'sf-info-value' }, meta.personaPath)))
+        ),
+        h('div', { className: 'sf-card' },
+          h('h3', { className: 'sf-card-title' }, t('export_title')),
+          h('p', { className: 'sf-card-desc' }, t('export_desc')),
+          h('button', { type: 'button', className: 'sf-btn sf-btn-primary', disabled: Boolean(busy), onClick: props.onExport }, t('export_button'))
         )
       );
     }
@@ -529,7 +538,13 @@ window.__ModuleLoader__.load({
     function MemoryGraph(props) {
       const t = props.t, memories = props.memories, selectedId = props.selectedId;
       const W = 560, H = 380, CX = 280, CY = 190;
-      const shown = memories.slice(0, 32);
+      const PAGE_SIZE = 32;
+      const pageCount = Math.max(1, Math.ceil(memories.length / PAGE_SIZE));
+      const [page, setPage] = React.useState(0);
+      const safePage = Math.min(page, pageCount - 1);
+      const firstIndex = safePage * PAGE_SIZE;
+      const shown = memories.slice(firstIndex, firstIndex + PAGE_SIZE);
+      React.useEffect(function () { setPage(0); }, [props.filterKey]);
       const nodes = shown.map(function (m, i) {
         const ring = Math.floor(i / 8);
         const inRing = i % 8;
@@ -569,7 +584,14 @@ window.__ModuleLoader__.load({
           h('circle', { cx: CX, cy: CY, r: 31, fill: 'url(#sf-center-glow)', stroke: '#dbeafe', strokeOpacity: 0.75, strokeWidth: 1.5 }),
           h('text', { x: CX, y: CY + 5, textAnchor: 'middle', style: { fill: '#ffffff', fontSize: 14, fontWeight: 760, pointerEvents: 'none' } }, 'Sweet Fish')
         ),
-        h('div', { className: 'sf-graph-hint' }, t('graph_hint') + (shown.length < memories.length ? ' · ' + shown.length + '/' + memories.length : ''))
+        h('div', { className: 'sf-graph-hint', style: pageCount > 1 ? { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, flexWrap: 'wrap' } : null },
+          h('span', null, t('graph_hint')),
+          pageCount > 1 ? h(React.Fragment, null,
+            h('button', { type: 'button', className: 'sf-graph-page', disabled: safePage === 0, onClick: function () { setPage(safePage - 1); } }, '‹ ' + t('graph_page_prev')),
+            h('span', null, (safePage + 1) + '/' + pageCount + ' · ' + (firstIndex + 1) + '–' + Math.min(memories.length, firstIndex + PAGE_SIZE) + ' / ' + memories.length),
+            h('button', { type: 'button', className: 'sf-graph-page', disabled: safePage >= pageCount - 1, onClick: function () { setPage(safePage + 1); } }, t('graph_page_next') + ' ›')
+          ) : null
+        )
       );
     }
 
@@ -589,10 +611,10 @@ window.__ModuleLoader__.load({
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 } },
         h('div', { style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
           h('div', null, h('h3', { className: 'sf-card-title', style: { marginBottom: 2 } }, t('memory_title')), h('div', { className: 'sf-small' }, t('memory_desc'))),
-          h('button', { type: 'button', className: 'sf-btn sf-btn-primary', onClick: function () { props.setShowForm(!props.showForm); } }, props.showForm ? t('memory_cancel') : '+ ' + t('memory_add'))
+          h('button', { type: 'button', className: 'sf-btn sf-btn-primary', onClick: function () { if (props.editingId) props.onStartNew(); else props.setShowForm(!props.showForm); } }, props.showForm && !props.editingId ? t('memory_cancel') : '+ ' + t('memory_add'))
         ),
         props.showForm ? h('form', { className: 'sf-card sf-form', onSubmit: props.onSubmitMemory },
-          h('h3', { className: 'sf-card-title', style: { marginBottom: 0 } }, t('memory_form_title')),
+          h('h3', { className: 'sf-card-title', style: { marginBottom: 0 } }, props.editingId ? t('memory_form_edit_title') : t('memory_form_title')),
           h('label', { className: 'sf-field' }, t('mem_title_label'), h('input', { className: 'sf-input', type: 'text', value: form.title, placeholder: t('mem_title_ph'), maxLength: 80, onChange: function (e) { updateForm({ title: e.target.value }); } })),
           h('label', { className: 'sf-field' }, t('mem_content_label'), h('textarea', { className: 'sf-textarea', value: form.content, placeholder: t('mem_content_ph'), maxLength: 2000, required: true, onChange: function (e) { updateForm({ content: e.target.value }); } })),
           h('div', { className: 'sf-form-row' },
@@ -602,8 +624,8 @@ window.__ModuleLoader__.load({
           h('label', { className: 'sf-field' }, t('mem_tags_label'), h('input', { className: 'sf-input', type: 'text', value: form.tags, placeholder: t('mem_tags_ph'), onChange: function (e) { updateForm({ tags: e.target.value }); } })),
           h('label', { className: 'sf-field' }, t('mem_importance_label') + ' · ' + form.importance, h('input', { type: 'range', min: 1, max: 5, value: form.importance, onChange: function (e) { updateForm({ importance: Number(e.target.value) }); } })),
           h('div', { className: 'sf-form-actions' },
-            h('button', { type: 'submit', className: 'sf-btn sf-btn-primary', disabled: Boolean(busy) }, t('mem_save')),
-            h('button', { type: 'button', className: 'sf-btn sf-btn-ghost', onClick: function () { props.setShowForm(false); } }, t('memory_cancel'))
+            h('button', { type: 'submit', className: 'sf-btn sf-btn-primary', disabled: Boolean(busy) }, props.editingId ? t('mem_update') : t('mem_save')),
+            h('button', { type: 'button', className: 'sf-btn sf-btn-ghost', onClick: props.onCancelEdit }, t('memory_cancel'))
           )
         ) : null,
         h('div', { className: 'sf-toolbar' },
@@ -620,7 +642,7 @@ window.__ModuleLoader__.load({
               h('div', null, t('memory_empty_desc'))
             )
           : h('div', { className: 'sf-memory-layout' },
-              h('div', null, h(MemoryGraph, { t: t, memories: visible, selectedId: props.selectedId, onSelect: props.setSelectedId })),
+              h('div', null, h(MemoryGraph, { t: t, memories: visible, selectedId: props.selectedId, onSelect: props.setSelectedId, filterKey: q + '|' + props.kindFilter })),
               h('div', { className: 'sf-card' },
                 selected
                   ? h('div', null,
@@ -635,6 +657,7 @@ window.__ModuleLoader__.load({
                       (selected.tags || []).length ? h('div', { className: 'sf-detail-meta' }, selected.tags.map(function (tag) { return h('span', { key: tag, className: 'sf-tag' }, '#' + tag); })) : null,
                       h('div', { className: 'sf-small' }, t('created_at') + ' ' + fmtTime(selected.createdAt) + ' · ' + t('recall_label') + ' ' + selected.recallCount + '×'),
                       h('div', { className: 'sf-row-actions', style: { marginTop: 11 } },
+                        h('button', { type: 'button', className: 'sf-btn', disabled: Boolean(busy), onClick: function () { props.onEdit(selected); } }, t('memory_edit')),
                         h('button', { type: 'button', className: 'sf-btn', disabled: Boolean(busy), onClick: function () { props.onRecall(selected.id); } }, t('mem_recall')),
                         h('button', { type: 'button', className: 'sf-btn sf-btn-danger', disabled: Boolean(busy), onClick: function () { if (props.confirmDelete === selected.id) props.onDelete(selected.id); else props.setConfirmDelete(selected.id); } }, props.confirmDelete === selected.id ? t('mem_delete_confirm') : t('mem_delete'))
                       )
@@ -669,6 +692,7 @@ window.__ModuleLoader__.load({
       const [mood, setMood] = React.useState('calm');
       const [energy, setEnergy] = React.useState(62);
       const [showForm, setShowForm] = React.useState(false);
+      const [editingId, setEditingId] = React.useState(null);
       const [form, setForm] = React.useState({ title: '', content: '', kind: 'fact', tags: '', importance: 3, emotion: 'calm' });
       const [query, setQuery] = React.useState('');
       const [kindFilter, setKindFilter] = React.useState('all');
@@ -713,13 +737,47 @@ window.__ModuleLoader__.load({
         ev.preventDefault();
         if (!form.content.trim() || busy) return;
         const tags = form.tags.split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean);
-        post('/memories', { title: form.title, content: form.content, kind: form.kind, tags: tags, importance: Number(form.importance), emotion: form.emotion }, 'mem_saved').then(function (payload) {
+        const isEdit = Boolean(editingId);
+        const body = { title: form.title, content: form.content, kind: form.kind, tags: tags, importance: Number(form.importance), emotion: form.emotion };
+        if (isEdit) body.id = editingId;
+        post(isEdit ? '/memories/update' : '/memories', body, isEdit ? 'mem_updated' : 'mem_saved').then(function (payload) {
           if (!payload) return;
           setShowForm(false);
-          setForm(function (prev) { return Object.assign({}, prev, { title: '', content: '', tags: '', importance: 3 }); });
-          if (payload.createdId) setSelectedId(payload.createdId);
+          setEditingId(null);
+          setForm(function (prev) { return Object.assign({}, prev, { title: '', content: '', kind: 'fact', tags: '', importance: 3 }); });
+          if (!isEdit && payload.createdId) setSelectedId(payload.createdId);
+          if (isEdit) setSelectedId(editingId);
           setKindFilter('all'); setQuery('');
         });
+      };
+      const onEdit = function (memory) {
+        setEditingId(memory.id);
+        setConfirmDelete(null);
+        setShowForm(true);
+        setForm({ title: memory.title || '', content: memory.content || '', kind: memory.kind, tags: (memory.tags || []).join('，'), importance: memory.importance, emotion: memory.emotion });
+      };
+      const onStartNew = function () {
+        setEditingId(null);
+        setForm(function (prev) { return Object.assign({}, prev, { title: '', content: '', kind: 'fact', tags: '', importance: 3 }); });
+        setShowForm(true);
+      };
+      const onCancelEdit = function () {
+        setEditingId(null);
+        setForm(function (prev) { return Object.assign({}, prev, { title: '', content: '', kind: 'fact', tags: '', importance: 3 }); });
+        setShowForm(false);
+      };
+      const onExport = function () {
+        if (busy) return;
+        setBusy('/export'); setFlash(null);
+        apiFetch('/export').then(function (payload) {
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url; a.download = 'sweet-fish-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+          setBusy(''); setFlashOk(t('export_done'));
+        }).catch(function (e) { setBusy(''); setFlashErr(String(e && e.message || e) || t('action_failed')); });
       };
       const onRecall = function (id) { post('/memories/recall', { id: id }, 'mem_recalled'); };
       const onDelete = function (id) {
@@ -733,10 +791,10 @@ window.__ModuleLoader__.load({
       const curMood = moodById(state.emotion.current.id);
       const tabs = [['settings', 'tab_settings'], ['personality', 'tab_personality'], ['emotion', 'tab_emotion'], ['memory', 'tab_memory']];
       let pane = null;
-      if (tab === 'settings') pane = h(SettingsPane, { t: t, data: data, meta: meta, busy: busy, onSetting: onSetting });
+      if (tab === 'settings') pane = h(SettingsPane, { t: t, data: data, meta: meta, busy: busy, onSetting: onSetting, onExport: onExport });
       else if (tab === 'personality') pane = h(PersonalityPane, { t: t, data: data, meta: meta, busy: busy, onApproveProposal: onApproveProposal, onDiscardProposal: onDiscardProposal });
       else if (tab === 'emotion') pane = h(EmotionPane, { t: t, data: data, busy: busy, mood: mood, setMood: setMood, energy: energy, setEnergy: setEnergy, onCheckin: onCheckin });
-      else pane = h(MemoryPane, { t: t, data: data, busy: busy, query: query, setQuery: setQuery, kindFilter: kindFilter, setKindFilter: setKindFilter, selectedId: selectedId, setSelectedId: setSelectedId, showForm: showForm, setShowForm: setShowForm, form: form, setForm: setForm, confirmDelete: confirmDelete, setConfirmDelete: setConfirmDelete, onSubmitMemory: onSubmitMemory, onRecall: onRecall, onDelete: onDelete });
+      else pane = h(MemoryPane, { t: t, data: data, busy: busy, query: query, setQuery: setQuery, kindFilter: kindFilter, setKindFilter: setKindFilter, selectedId: selectedId, setSelectedId: setSelectedId, showForm: showForm, setShowForm: setShowForm, editingId: editingId, form: form, setForm: setForm, confirmDelete: confirmDelete, setConfirmDelete: setConfirmDelete, onSubmitMemory: onSubmitMemory, onEdit: onEdit, onStartNew: onStartNew, onCancelEdit: onCancelEdit, onRecall: onRecall, onDelete: onDelete });
 
       const chipStyle = function (color) { return { width: 8, height: 8, borderRadius: '50%', background: color, display: 'inline-block' }; };
       return h(React.Fragment, null,

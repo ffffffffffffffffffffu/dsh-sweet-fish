@@ -56,7 +56,7 @@ function same(name, request) {
 
 console.log('[1/6] 规则表常量');
 const rules = engine.rules;
-check('规则版本为 1', rules.version === 1);
+check('规则版本为 2', rules.version === 2);
 check('-engine 名称为 sweetfish-engine', engine.engineInfo?.name === 'sweetfish-engine' && engine.engineInfo?.runtime === 'wasm');
 check('moods 与 JS 基线一致', isDeepStrictEqual(plain(engine.moods), base.MOODS));
 check('memoryKinds 一致', isDeepStrictEqual(plain(engine.memoryKinds), base.MEMORY_KINDS));
@@ -312,12 +312,69 @@ const searchKind = engine.call({ op: 'state_search_memories', body: { query: '�
 check('记忆搜索：kind 过滤', searchKind.ok && searchKind.total === 1 && searchKind.memories[0].id === 'a');
 const searchTag = engine.call({ op: 'state_search_memories', body: { tag: '主人' } });
 check('记忆搜索：tag 过滤', searchTag.ok && searchTag.total === 1 && searchTag.memories[0].id === 'a');
-const searchLimit = engine.call({ op: 'state_search_memories', body: { limit: 1 } });
-check('记忆搜索：limit 与 total', searchLimit.ok && searchLimit.total === 3 && searchLimit.memories.length === 1 && searchLimit.memories[0].id === 'b');
+const searchLimit = engine.call({ op: 'state_search_memories', body: { query: '公园', limit: 1 } });
+check('记忆搜索：limit 与 total', searchLimit.ok && searchLimit.total === 1 && searchLimit.memories.length === 1 && searchLimit.memories[0].id === 'b');
 const searchNone = engine.call({ op: 'state_search_memories', body: { query: '完全不存在' } });
 check('记忆搜索：无结果返回空列表', searchNone.ok && searchNone.total === 0 && searchNone.memories.length === 0);
+engine.call({ op: 'state_load', state: searchState, now: NOW });
+const recallHits = engine.call({ op: 'state_recall_memories', body: { query: '代码' }, now: NOW });
+const recalledState = engine.call({ op: 'state_get' }).state;
+const recalledA = recalledState.memories.find((m) => m.id === 'a');
+const recalledC = recalledState.memories.find((m) => m.id === 'c');
+check('回忆会增强被想起的记忆并返回相关度', recallHits.ok
+  && recallHits.memories.map((m) => m.id).join(',') === 'a,c'
+  && recallHits.memories.every((m) => typeof m.score === 'number' && m.score > 0)
+  && recalledA.recallCount === 3 && recalledC.recallCount === 6
+  && recalledA.lastRecalledAt === NOW && recalledC.lastRecalledAt === NOW);
 
-engine.call({ op: 'state_load', state: plain(base.defaultState()), now: NOW });
+engine.call({ op: 'state_load', state: searchState, now: NOW });
+const editAll = engine.call({ op: 'state_update_memory', body: { id: 'a', title: '主人现在喜欢一起写代码', content: '周末一起写 Rust 项目', kind: 'event', tags: ['主人', 'Rust'], importance: 5, emotion: 'anticipation' }, now: NOW });
+const editedA = engine.call({ op: 'state_get' }).state.memories.find((m) => m.id === 'a');
+check('记忆编辑：可更新内容/标题/类型/标签/重要度/情绪并保持元数据', editAll.ok
+  && editedA.title === '主人现在喜欢一起写代码' && editedA.content === '周末一起写 Rust 项目'
+  && editedA.kind === 'event' && editedA.tags.join(',') === '主人,Rust'
+  && editedA.importance === 5 && editedA.emotion === 'anticipation'
+  && editedA.id === 'a' && editedA.createdAt === '2026-12-01T00:00:00.000Z'
+  && editedA.recallCount === 2 && editedA.lastRecalledAt === null);
+const editPartial = engine.call({ op: 'state_update_memory', body: { id: 'a', content: '第一行新内容\n第二行', title: '   ' }, now: NOW });
+const partiallyEditedA = engine.call({ op: 'state_get' }).state.memories.find((m) => m.id === 'a');
+check('记忆编辑：只传部分字段时保留其余字段，空标题回退首行', editPartial.ok
+  && partiallyEditedA.content === '第一行新内容\n第二行' && partiallyEditedA.title === '第一行新内容'
+  && partiallyEditedA.kind === 'event' && partiallyEditedA.importance === 5 && partiallyEditedA.emotion === 'anticipation');
+const beforeEditErrors = plain(engine.call({ op: 'state_get' }));
+const editErrors = [
+  engine.call({ op: 'state_update_memory', body: { id: 'nope', content: 'x' }, now: NOW }),
+  engine.call({ op: 'state_update_memory', body: { id: 'a', content: '   ' }, now: NOW }),
+  engine.call({ op: 'state_update_memory', body: { id: 'a', kind: 'invalid' }, now: NOW }),
+  engine.call({ op: 'state_update_memory', body: { id: 'a', emotion: 'invalid' }, now: NOW }),
+  engine.call({ op: 'state_update_memory', body: { id: 'a', content: '合法内容但类型非法', kind: 'invalid' }, now: NOW }),
+];
+const afterEditErrors = plain(engine.call({ op: 'state_get' }));
+check('记忆编辑：未知 id/空内容/非法类型或情绪报错且不改状态', editErrors[0].ok === false && editErrors[0].status === 404
+  && editErrors.slice(1).every((r) => r.ok === false && r.status === 400) && isDeepStrictEqual(afterEditErrors, beforeEditErrors));
+
+const updateState = {
+  ...base.defaultState(),
+  memories: [
+    { id: 'old', title: '主人喜欢的饮料', content: '主人以前喜欢喝咖啡', kind: 'preference', tags: ['饮料', '偏好'], importance: 4, emotion: 'calm', createdAt: '2026-10-20T00:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+    { id: 'new', title: '主人喜欢的饮料', content: '主人现在改喝乌龙茶', kind: 'preference', tags: ['饮料', '偏好'], importance: 3, emotion: 'calm', createdAt: '2026-12-28T00:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+  ],
+};
+engine.call({ op: 'state_load', state: updateState, now: NOW });
+const updateHits = engine.call({ op: 'state_search_memories', body: { query: '饮料 偏好' }, now: NOW });
+check('记忆排序：新偏好优先于旧偏好（时效性）', updateHits.ok && updateHits.memories[0].id === 'new' && updateHits.memories.some((m) => m.id === 'old'));
+const partialState = {
+  ...base.defaultState(),
+  memories: [
+    { id: 'blue', title: '蓝鲸', content: '主人喜欢蓝鲸', kind: 'fact', tags: ['动物'], importance: 3, emotion: 'calm', createdAt: '2026-12-20T00:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+    { id: 'coffee', title: '咖啡', content: '主人喜欢喝咖啡', kind: 'preference', tags: ['饮品'], importance: 3, emotion: 'calm', createdAt: '2026-12-21T00:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+  ],
+};
+engine.call({ op: 'state_load', state: partialState, now: NOW });
+const partialHits = engine.call({ op: 'state_search_memories', body: { query: '蓝鲸 咖啡' }, now: NOW });
+check('记忆排序：跨记忆的多个词可分别召回', partialHits.ok && partialHits.total === 2 && new Set(partialHits.memories.map((m) => m.id)).has('blue') && new Set(partialHits.memories.map((m) => m.id)).has('coffee'));
+
+engine.call({ op: 'state_load', state: { ...plain(base.defaultState()), memories: plain(searchState.memories) }, now: NOW });
 let growth = engine.call({ op: 'state_record_growth', body: { note: '今天学会了先问清楚再动手', traitId: 'curiosity', traitDelta: 0.1, confidenceDelta: 0.5, summary: '开始学会好奇' }, now: NOW });
 const grownState = engine.call({ op: 'state_get' });
 const curiosity = grownState.state.personality.traits.find((t) => t.id === 'curiosity');
@@ -338,9 +395,20 @@ const afterGrowthErrors = plain(engine.call({ op: 'state_get' }));
 check('成长记录：非法输入报错且不改状态', growthErrors.every((r) => r.ok === false && r.status === 400) && isDeepStrictEqual(afterGrowthErrors, beforeGrowthErrors));
 growth = engine.call({ op: 'state_record_growth', body: { note: '长出自己的轮廓', stage: 'grown' }, now: NOW });
 check('成长记录：可显式进入 grown 阶段', growth.ok && engine.call({ op: 'state_get' }).state.personality.stage === 'grown');
+const beforeGroundErrors = plain(engine.call({ op: 'state_get' }));
+const badGround = engine.call({ op: 'state_record_growth', body: { note: '引用不存在的记忆', memoryIds: ['a', 'nope'] }, now: NOW });
+const afterGroundErrors = plain(engine.call({ op: 'state_get' }));
+check('成长记录：引用未知记忆 id 报错且不改状态', badGround.ok === false && badGround.status === 400 && isDeepStrictEqual(afterGroundErrors, beforeGroundErrors));
+const grounded = engine.call({ op: 'state_record_growth', body: { note: '写代码时更懂主人了', memoryIds: ['a', 'c', 'a'] }, now: NOW });
+const groundedState = engine.call({ op: 'state_get' }).state;
+const lastGrowth = groundedState.personality.history[groundedState.personality.history.length - 1];
+const groundedSummary = engine.call({ op: 'context_summary', state: groundedState, now: NOW });
+check('成长记录：memoryIds 去重写入 sourceMemoryIds，摘要标注基于几条记忆', grounded.ok
+  && lastGrowth.sourceMemoryIds.join(',') === 'a,c' && groundedSummary.ok && groundedSummary.text.includes('（基于 2 条记忆）'));
 
 const summaryState = {
   ...searchState,
+  emotion: { ...searchState.emotion, history: [{ id: 'calm' }, { id: 'joy' }, { id: 'anticipation' }, { id: 'trust' }] },
   personality: {
     stage: 'forming',
     summary: '开始学会好奇',
@@ -358,6 +426,12 @@ check('状态摘要：含标题/当前情绪/性格/成长/记忆/工具指引',
   && summaryText.includes('sweet_fish_remember') && summaryText.includes('sweet_fish_propose_brain'));
 const emptySummary = engine.call({ op: 'context_summary', state: null, now: NOW });
 check('状态摘要：初始状态有诚实提示', emptySummary.ok && emptySummary.text.includes('还没有记录') && emptySummary.text.includes('还没有记忆'));
+const lowConfState = plain(summaryState);
+lowConfState.personality.traits = lowConfState.personality.traits.map((t) => t.id === 'humor' ? { id: 'humor', value: 0.7, confidence: 0.1 } : t);
+const lowSummary = engine.call({ op: 'context_summary', state: lowConfState, now: NOW });
+check('状态摘要：低置信度倾向不冒充已形成', lowSummary.ok && !lowSummary.text.includes('humor'));
+check('状态摘要：包含稳定身份与陪伴边界提示', summaryText.includes('稳定的身份核心') && summaryText.includes('不要假装人类') && summaryText.includes('依赖'));
+check('状态摘要：显示最近 3 条情绪趋势（旧→新）', summaryText.includes('最近情绪记录（旧→新）：joy → anticipation → trust'));
 
 console.log('[6/6] 接口与稳定性');
 let badRequest = engine.call({ op: 'nope' });
