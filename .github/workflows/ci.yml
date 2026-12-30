@@ -27,5 +27,7 @@ jobs:
         run: node scripts/test-engine.mjs
       - name: Repository self-check
         run: node scripts/check.mjs
+      - name: Memory & persona score benchmark
+        run: node scripts/score.mjs
       - name: Quick benchmark
         run: node scripts/bench.mjs --quick

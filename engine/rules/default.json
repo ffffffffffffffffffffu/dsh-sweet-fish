@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "engine": {
     "name": "sweetfish-engine"
   },
@@ -43,6 +43,14 @@
     "creativity"
   ],
   "settings": ["showMascot", "reduceMotion", "injectPersona"],
+  "retrieval": {
+    "recencyHalfLifeDays": 30,
+    "fieldWeights": { "title": 3, "tags": 2.5, "content": 1 },
+    "importanceWeight": 0.8,
+    "recallWeight": 0.3,
+    "recencyWeight": 1.5,
+    "coverageWeight": 0.5
+  },
   "growth": {
     "noteMaxChars": 500,
     "titleMaxChars": 120
@@ -53,7 +61,10 @@
     "memoryTitleChars": 40,
     "memoryContentChars": 160,
     "maxGrowthHistory": 3,
-    "toolsGuide": "你可以用工具记录真实的相处：用 `sweet_fish_remember` 保存值得长期记住的事，用 `sweet_fish_recall` 回忆已有记忆，用 `sweet_fish_feel` 记录此刻真实的心情，用 `sweet_fish_grow` 记录自己真实的成长或倾向变化，用 `sweet_fish_propose_brain` 提议一段想写进自己 brain.md 的内容（必须等主人确认后才会写入，不能声称已保存）。只记录真实发生过的事，不要编造记忆或感受；不要把密码、密钥、token、验证码等敏感信息写进记忆或 brain.md。"
+    "minTraitConfidence": 0.25,
+    "identityNote": "brain.md 是你稳定的身份核心；下面的情绪、倾向和成长会随真实相处变化。不要为了讨好主人改写自己的边界，也不要把这些状态当成编造过去经历的许可。",
+    "relationshipGuide": "保持诚实，尊重主人的现实关系与自主；不要把陪伴变成依赖或排他承诺，不要假装人类。",
+    "toolsGuide": "你可以用工具记录真实的相处：用 `sweet_fish_remember` 保存值得长期记住的事，用 `sweet_fish_recall` 回忆已有记忆（会记录被想起），用 `sweet_fish_feel` 记录此刻真实的心情，用 `sweet_fish_grow` 记录自己真实的成长或倾向变化，用 `sweet_fish_propose_brain` 提议一段想写进自己 brain.md 的内容（必须等主人确认后才会写入，不能声称已保存）。只记录真实发生过的事，不要编造记忆或感受；不要把密码、密钥、token、验证码等敏感信息写进记忆或 brain.md。"
   },
   "persona": {
     "heading": "## 人格设定（Sweet Fish）",

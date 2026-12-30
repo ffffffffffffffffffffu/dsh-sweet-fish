@@ -74,7 +74,7 @@ check('内置人格没有继承旧设定', !['大肥鱼', '赵颖', '陆婷', '�
 check('内置人格声明不编造记忆与经历', persona.includes('不编造记忆、感受和经历'));
 
 console.log('[3/6] 脚本语法');
-for (const rel of ['index.js', 'client.template.js', 'client.js', 'engine/bridge.mjs', 'scripts/build.mjs', 'scripts/build-engine.mjs', 'scripts/check.mjs', 'scripts/test-engine.mjs', 'scripts/bench.mjs', 'bench/js-baseline.mjs']) {
+for (const rel of ['index.js', 'client.template.js', 'client.js', 'engine/bridge.mjs', 'scripts/build.mjs', 'scripts/build-engine.mjs', 'scripts/check.mjs', 'scripts/test-engine.mjs', 'scripts/bench.mjs', 'scripts/score.mjs', 'bench/js-baseline.mjs']) {
   const r = spawnSync(process.execPath, ['--check', path.join(root, rel)], { encoding: 'utf8' });
   check(`${rel} 语法通过`, r.status === 0, (r.stderr || '').trim().split('\n').slice(0, 2).join(' '));
 }
@@ -88,7 +88,7 @@ try { wasmEngine = createEngine(wasmPath); check('WASM 规则引擎可加载', t
 if (wasmEngine) {
   const info = wasmEngine.call({ op: 'engine_info' });
   check('WASM 引擎返回 engine_info', info.ok === true && info.engine?.name === 'sweetfish-engine' && info.engine?.runtime === 'wasm');
-  check('WASM 引擎声明状态常驻接口', ['state_load', 'state_get', 'state_update_settings', 'state_checkin_emotion', 'state_create_memory', 'state_recall_memory', 'state_delete_memory'].every((op) => info.engine?.operations?.includes(op)));
+  check('WASM 引擎声明状态常驻接口', ['state_load', 'state_get', 'state_update_settings', 'state_checkin_emotion', 'state_create_memory', 'state_recall_memory', 'state_delete_memory', 'state_search_memories', 'state_recall_memories', 'state_update_memory', 'state_record_growth'].every((op) => info.engine?.operations?.includes(op)));
   const cargoVersion = (readText('engine/Cargo.toml').match(/^version\s*=\s*"([^"]+)"/m) || [])[1];
   let rulesetVersion;
   try { rulesetVersion = JSON.parse(readText('engine/rules/default.json')).version; } catch { rulesetVersion = undefined; }
@@ -218,7 +218,7 @@ if (loaded) {
     check('注册 Sweet Fish 左侧栏入口（order 2）', sideReg?.opt?.order === 2 && typeof sideReg?.opt?.label === 'function' && typeof sideReg?.fn === 'function');
     const lines = ['line0', 'line1', 'line2', 'line3', 'line4', 'line5'];
     check('zh/en 各含 6 句台词', lines.every((k) => dicts.sweetfish?.zh?.[k] && dicts.sweetfish?.en?.[k]));
-    const panelKeys = ['tab_settings', 'tab_personality', 'tab_emotion', 'tab_memory', 'trait_warmth', 'mood_calm', 'kind_fact', 'mem_save', 'memory_empty_title'];
+    const panelKeys = ['tab_settings', 'tab_personality', 'tab_emotion', 'tab_memory', 'trait_warmth', 'mood_calm', 'kind_fact', 'mem_save', 'memory_empty_title', 'memory_edit', 'memory_form_edit_title', 'mem_update', 'mem_updated', 'export_title', 'export_button', 'export_done', 'graph_page_prev', 'graph_page_next'];
     check('zh/en 面板文案键齐全', panelKeys.every((k) => dicts.sweetfish?.zh?.[k] && dicts.sweetfish?.en?.[k]));
     if (mascotReg) {
       try {
@@ -329,6 +329,21 @@ if (host) {
       check('API POST /memories 新建记忆', mem.status === 200 && typeof memId === 'string' && mem.body.state.memories.length === 1 && mem.body.state.memories[0].tags.length === 2);
       const rec = await callRoute('POST', '/memories/recall', { id: memId });
       check('API POST /memories/recall 记录被想起', rec.status === 200 && rec.body.state.memories[0].recallCount === 1);
+      const edited = await callRoute('POST', '/memories/update', { id: memId, title: 'Edited memory', content: 'Updated by the self test.', tags: ['updated'], importance: 5, emotion: 'trust' });
+      check('API POST /memories/update 编辑记忆并保持元数据', edited.status === 200
+        && edited.body.state.memories[0].title === 'Edited memory'
+        && edited.body.state.memories[0].content === 'Updated by the self test.'
+        && edited.body.state.memories[0].importance === 5 && edited.body.state.memories[0].emotion === 'trust'
+        && edited.body.state.memories[0].recallCount === 1
+        && edited.body.state.memories[0].createdAt === rec.body.state.memories[0].createdAt);
+      const editMissing = await callRoute('POST', '/memories/update', { id: 'missing-memory', content: 'x' });
+      const editInvalid = await callRoute('POST', '/memories/update', { id: memId, kind: 'nope' });
+      check('API POST /memories/update 未知 id 返回 404、非法字段返回 400', editMissing.status === 404 && editInvalid.status === 400);
+      const exported = await callRoute('GET', '/export');
+      check('API GET /export 只导出状态与版本信息', exported.status === 200 && exported.body.ok === true
+        && typeof exported.body.exportedAt === 'string' && exported.body.version === pkg.version
+        && exported.body.state.memories.length === 1 && exported.body.state.memories[0].title === 'Edited memory'
+        && exported.body.meta === undefined && exported.body.personaText === undefined);
       const del = await callRoute('POST', '/memories/delete', { id: memId });
       check('API POST /memories/delete 删除记忆', del.status === 200 && del.body.state.memories.length === 0);
       const persisted = JSON.parse(readFileSync(path.join(tempHome, 'sweet-fish', 'state.json'), 'utf8'));
@@ -342,11 +357,20 @@ if (host) {
       const remembered = await runTool('sweet_fish_remember', { title: '夜间写代码', content: '主人喜欢在晚上一起写代码', kind: 'preference', tags: ['主人', '写代码'], importance: 5, emotion: 'joy' });
       check('工具 sweet_fish_remember 保存记忆', remembered.text.includes('已记住') && remembered.text.includes('夜间写代码'));
       const recalled = await runTool('sweet_fish_recall', { query: '写代码', kind: 'preference' });
-      check('工具 sweet_fish_recall 能搜到记忆', recalled.text.includes('夜间写代码') && recalled.text.includes('主人喜欢在晚上一起写代码'));
+      const recalledState = await callRoute('GET', '/state');
+      const nightMemory = recalledState.body.state.memories.find((m) => m.title === '夜间写代码');
+      check('工具 sweet_fish_recall 能搜到记忆并记录被想起/相关度', recalled.text.includes('夜间写代码') && recalled.text.includes('主人喜欢在晚上一起写代码')
+        && recalled.text.includes('已记录被想起') && recalled.text.includes('相关度')
+        && nightMemory?.recallCount === 1 && typeof nightMemory?.lastRecalledAt === 'string');
       const felt = await runTool('sweet_fish_feel', { mood: 'trust', energy: 0.7 });
       check('工具 sweet_fish_feel 记录情绪', felt.text.includes('trust') && felt.text.includes('0.7'));
       const grown = await runTool('sweet_fish_grow', { note: '今天学会了在动手前先确认需求', traitId: 'patience', traitDelta: 0.1, confidenceDelta: 0.5 });
       check('工具 sweet_fish_grow 记录成长并调整倾向', grown.text.includes('forming') && grown.text.includes('patience') && grown.text.includes('60%'));
+      const grounded = await runTool('sweet_fish_grow', { note: '写代码时更懂主人了', memoryIds: [nightMemory.id] });
+      const groundedState = await callRoute('GET', '/state');
+      const groundedEntry = groundedState.body.state.personality.history.at(-1);
+      check('工具 sweet_fish_grow 可引用真实记忆 id 作为反思依据', grounded.text.includes('基于 1 条真实记忆')
+        && Array.isArray(groundedEntry?.sourceMemoryIds) && groundedEntry.sourceMemoryIds.join(',') === nightMemory.id);
       const proposed = await runTool('sweet_fish_propose_brain', { text: '我发现自己更喜欢先问清楚再动手。', reason: '真实相处' });
       const brainFile = path.join(tempHome, 'brain.md');
       check('工具 sweet_fish_propose_brain 只生成待确认提案', proposed.text.includes('待主人确认') && !readFileSync(brainFile, 'utf8').includes('先问清楚再动手'));
@@ -354,7 +378,7 @@ if (host) {
       check('API GET /state 的 meta 含规则 id 与待确认提案', Array.isArray(proposalState.body.meta?.rules?.moods) && proposalState.body.meta.rules.moods.includes('joy') && proposalState.body.meta?.brainProposal?.text?.includes('先问清楚') === true);
       await callRoute('POST', '/settings', { injectPersona: true });
       const contextText = typeof personaReg?.text === 'function' ? personaReg.text() : '';
-      check('对话上下文包含人格、当前状态摘要与工具指引', contextText.includes('## 人格设定（Sweet Fish）') && contextText.includes('## Sweet Fish 当前状态') && contextText.includes('夜间写代码') && contextText.includes('trust') && contextText.includes('先确认需求') && contextText.includes('sweet_fish_remember'));
+      check('对话上下文包含人格、当前状态摘要与工具指引', contextText.includes('## 人格设定（Sweet Fish）') && contextText.includes('## Sweet Fish 当前状态') && contextText.includes('夜间写代码') && contextText.includes('trust') && contextText.includes('先确认需求') && contextText.includes('sweet_fish_remember') && contextText.includes('（基于 1 条记忆）'));
       const beforeBrain = readFileSync(brainFile, 'utf8');
       const approved = await callRoute('POST', '/brain/proposal/approve', {});
       const afterBrain = readFileSync(brainFile, 'utf8');
