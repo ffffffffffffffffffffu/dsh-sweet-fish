@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "engine": {
     "name": "sweetfish-engine"
   },
@@ -48,8 +48,12 @@
     "fieldWeights": { "title": 3, "tags": 2.5, "content": 1 },
     "importanceWeight": 0.8,
     "recallWeight": 0.3,
-    "recencyWeight": 1.5,
-    "coverageWeight": 0.5
+    "recencyWeight": 2.0,
+    "coverageWeight": 0.5,
+    "fuzzyCoverageThreshold": 0.6,
+    "queryStopwords": ["什么时候", "什么样", "为什么", "怎么样", "怎么", "什么", "如何", "哪些", "哪个", "哪里", "哪儿", "多少", "是否", "是不是", "有没有", "能不能", "可不可以", "请告诉我", "告诉我", "请问", "记得", "名字", "叫做", "叫啥", "我们", "你们", "他们", "她们", "一下", "的", "吗", "呢", "吧", "啊", "呀", "哦", "嘛", "哪"],
+    "queryBoundaries": ["最近", "现在", "以前", "之前", "后来", "平时", "常常", "经常", "总是", "过去", "目前", "如今", "下午", "晚上", "早上", "上午", "中午", "深夜", "周末", "打算", "计划", "习惯"],
+    "queryGenericWords": ["喜欢", "讨厌", "想要", "希望", "觉得", "认为"]
   },
   "growth": {
     "noteMaxChars": 500,

@@ -1,6 +1,6 @@
 {
   "name": "dsh-sweet-fish",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "private": true,
   "description": "Sweet Fish: a chibi blue whale girl desktop mascot for DeepSeek Harness, with a personal zero-start brain.md, agent-callable memory/emotion/growth tools, a growth panel and a Rust/WASM rules engine.",
   "type": "module",
@@ -24,6 +24,7 @@
   },
   "files": [
     "index.js",
+    "lib",
     "client.js",
     "cordis.patch.yml",
     "locale",

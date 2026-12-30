@@ -29,5 +29,7 @@ jobs:
         run: node scripts/check.mjs
       - name: Memory & persona score benchmark
         run: node scripts/score.mjs
+      - name: Memory engine scaling stress
+        run: node scripts/stress.mjs
       - name: Quick benchmark
         run: node scripts/bench.mjs --quick

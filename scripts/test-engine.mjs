@@ -56,7 +56,7 @@ function same(name, request) {
 
 console.log('[1/6] 规则表常量');
 const rules = engine.rules;
-check('规则版本为 2', rules.version === 2);
+check('规则版本为 3', rules.version === 3);
 check('-engine 名称为 sweetfish-engine', engine.engineInfo?.name === 'sweetfish-engine' && engine.engineInfo?.runtime === 'wasm');
 check('moods 与 JS 基线一致', isDeepStrictEqual(plain(engine.moods), base.MOODS));
 check('memoryKinds 一致', isDeepStrictEqual(plain(engine.memoryKinds), base.MEMORY_KINDS));
@@ -374,6 +374,35 @@ engine.call({ op: 'state_load', state: partialState, now: NOW });
 const partialHits = engine.call({ op: 'state_search_memories', body: { query: '蓝鲸 咖啡' }, now: NOW });
 check('记忆排序：跨记忆的多个词可分别召回', partialHits.ok && partialHits.total === 2 && new Set(partialHits.memories.map((m) => m.id)).has('blue') && new Set(partialHits.memories.map((m) => m.id)).has('coffee'));
 
+const naturalState = {
+  ...base.defaultState(),
+  memories: [
+    { id: 'matcha', title: '抹茶', content: '主人下午喜欢喝抹茶拿铁', kind: 'preference', tags: ['饮品', '喜好'], importance: 4, emotion: 'calm', createdAt: '2026-12-19T12:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+    { id: 'old', title: '主人喜欢的饮料', content: '主人以前喜欢喝咖啡', kind: 'preference', tags: ['饮料', '偏好'], importance: 4, emotion: 'calm', createdAt: '2026-10-30T12:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+    { id: 'new', title: '主人喜欢的饮料', content: '主人现在改喝乌龙茶', kind: 'preference', tags: ['饮料', '偏好'], importance: 3, emotion: 'calm', createdAt: '2026-12-28T12:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+    { id: 'cat', title: '猫', content: '主人养了一只橘猫叫团子', kind: 'fact', tags: ['动物', '家人'], importance: 5, emotion: 'calm', createdAt: '2026-12-09T12:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+    { id: 'walk', title: '散步', content: '主人压力大时会去公园散步', kind: 'preference', tags: ['习惯', '放松'], importance: 3, emotion: 'calm', createdAt: '2026-12-11T12:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+    { id: 'birthday', title: '生日', content: '主人的生日在春天', kind: 'fact', tags: ['日期', '家人'], importance: 5, emotion: 'calm', createdAt: '2026-11-29T12:00:00.000Z', lastRecalledAt: null, recallCount: 0 },
+  ],
+};
+engine.call({ op: 'state_load', state: naturalState, now: NOW });
+const naturalSearch = (query, limit = 5) => engine.call({ op: 'state_search_memories', body: { query, limit }, now: NOW });
+const naturalDrink = naturalSearch('主人喜欢喝什么？', 3);
+check('自然查询：带问号且无空格的中文问句能召回并让新偏好排前', naturalDrink.ok && naturalDrink.memories[0]?.id === 'new' && naturalDrink.memories.some((m) => m.id === 'old'));
+const naturalAfternoon = naturalSearch('主人下午爱喝什么？', 1);
+check('自然查询：时间词单独成词并让最相关的记忆排前', naturalAfternoon.ok && naturalAfternoon.memories[0]?.id === 'matcha');
+const naturalOld = naturalSearch('主人以前喜欢喝什么？', 2);
+const naturalNow = naturalSearch('主人现在喜欢喝什么？', 2);
+check('自然查询：以前/现在的时间语义能区分新旧偏好', naturalOld.ok && naturalOld.memories[0]?.id === 'old' && naturalNow.ok && naturalNow.memories[0]?.id === 'new');
+const naturalWhere = naturalSearch('我压力大的时候喜欢去哪？', 3);
+check('自然查询：双字模糊匹配 + 泛化词（喜欢）不能单独满足查询', naturalWhere.ok && naturalWhere.memories[0]?.id === 'walk' && !naturalWhere.memories.some((m) => m.id === 'new' || m.id === 'old'));
+const naturalCat = naturalSearch('我养的猫叫什么名字？', 3);
+check('自然查询：省略“的/什么/名字”后仍能找到猫', naturalCat.ok && naturalCat.memories[0]?.id === 'cat');
+const naturalBirthday = naturalSearch('主人什么时候生日？', 3);
+check('自然查询：疑问词不影响关键信息（生日）排序', naturalBirthday.ok && naturalBirthday.memories[0]?.id === 'birthday');
+const naturalAbstain = naturalSearch('火星上的房产证是什么颜色？');
+check('自然查询：无关问句仍保持拒答（空结果）', naturalAbstain.ok && naturalAbstain.total === 0 && naturalAbstain.memories.length === 0);
+
 engine.call({ op: 'state_load', state: { ...plain(base.defaultState()), memories: plain(searchState.memories) }, now: NOW });
 let growth = engine.call({ op: 'state_record_growth', body: { note: '今天学会了先问清楚再动手', traitId: 'curiosity', traitDelta: 0.1, confidenceDelta: 0.5, summary: '开始学会好奇' }, now: NOW });
 const grownState = engine.call({ op: 'state_get' });
@@ -405,6 +434,31 @@ const lastGrowth = groundedState.personality.history[groundedState.personality.h
 const groundedSummary = engine.call({ op: 'context_summary', state: groundedState, now: NOW });
 check('成长记录：memoryIds 去重写入 sourceMemoryIds，摘要标注基于几条记忆', grounded.ok
   && lastGrowth.sourceMemoryIds.join(',') === 'a,c' && groundedSummary.ok && groundedSummary.text.includes('（基于 2 条记忆）'));
+const delReferenced = engine.call({ op: 'state_delete_memory', body: { id: 'a' }, now: NOW });
+const afterDelA = engine.call({ op: 'state_get' }).state;
+const afterDelASources = afterDelA.personality.history.at(-1)?.sourceMemoryIds;
+const afterDelASummary = engine.call({ op: 'context_summary', state: afterDelA, now: NOW });
+check('删除记忆：清理成长记录中指向它的 sourceMemoryIds 并更新摘要', delReferenced.ok
+  && Array.isArray(afterDelASources) && afterDelASources.join(',') === 'c'
+  && afterDelASummary.ok && afterDelASummary.text.includes('（基于 1 条记忆）') && !afterDelASummary.text.includes('（基于 2 条记忆）'));
+const delLastReferenced = engine.call({ op: 'state_delete_memory', body: { id: 'c' }, now: NOW });
+const afterDelC = engine.call({ op: 'state_get' }).state;
+const afterDelCSummary = engine.call({ op: 'context_summary', state: afterDelC, now: NOW });
+check('删除记忆：来源全部删除后移除 sourceMemoryIds 且摘要不再标注', delLastReferenced.ok
+  && !('sourceMemoryIds' in afterDelC.personality.history.at(-1)) && afterDelCSummary.ok && !afterDelCSummary.text.includes('基于'));
+const beforeDelMissing = plain(engine.call({ op: 'state_get' }));
+const delMissing = engine.call({ op: 'state_delete_memory', body: { id: 'a' }, now: NOW });
+check('删除记忆：重复删除未知 id 返回 404 且不改状态', delMissing.ok === false && delMissing.status === 404 && isDeepStrictEqual(plain(engine.call({ op: 'state_get' })), beforeDelMissing));
+
+const manyState = { ...plain(base.defaultState()), memories: Array.from({ length: 21 }, (_, i) => ({ id: 'm' + i, title: '记忆 ' + i, content: '内容 ' + i, kind: 'fact', tags: [], importance: 3, emotion: 'calm', createdAt: '2026-12-01T00:00:00.000Z', lastRecalledAt: null, recallCount: 0 })) };
+engine.call({ op: 'state_load', state: manyState, now: NOW });
+const manyIds = Array.from({ length: 20 }, (_, i) => 'm' + i);
+const beyondInvalid = engine.call({ op: 'state_record_growth', body: { note: '超出上限后的非法引用', memoryIds: [...manyIds, 'nope'] }, now: NOW });
+const afterBeyondInvalid = engine.call({ op: 'state_get' }).state;
+check('成长记录：超过 20 个引用后仍校验后续 id，非法时报错且不改状态', beyondInvalid.ok === false && beyondInvalid.status === 400 && afterBeyondInvalid.personality.history.length === 0);
+const beyondValid = engine.call({ op: 'state_record_growth', body: { note: '超过 20 个合法引用', memoryIds: ['m20', ...manyIds, 'm0'] }, now: NOW });
+const afterBeyondValid = engine.call({ op: 'state_get' }).state;
+check('成长记录：合法引用超过上限截断为 20 个且去重', beyondValid.ok && afterBeyondValid.personality.history.at(-1)?.sourceMemoryIds?.length === 20 && new Set(afterBeyondValid.personality.history.at(-1).sourceMemoryIds).has('m20'));
 
 const summaryState = {
   ...searchState,

@@ -117,10 +117,24 @@ const cases = [
   // Recency beats stale recall counts when relevance is equal.
   { category: 'recency', query: '周末 安排', evidence: ['m_week_new'] },
   { category: 'recency', query: '房间 布置', evidence: ['m_room_new'] },
+  // Natural-language Chinese questions: punctuation, question words, time
+  // boundaries and near-miss fragments without whitespace-separated keywords.
+  { category: 'natural-query', query: '主人喜欢喝什么？', evidence: ['m_drink_new'] },
+  { category: 'natural-query', query: '主人平时爱喝什么饮料？', evidence: ['m_drink_new'] },
+  { category: 'natural-query', query: '我养的猫叫什么名字？', evidence: ['m_cat'] },
+  { category: 'natural-query', query: '主人什么时候生日？', evidence: ['m_birthday'] },
+  { category: 'natural-query', query: '最近改喝什么？', evidence: ['m_drink_new'] },
+  { category: 'natural-query', query: '主人下午爱喝什么？', evidence: ['m_matcha'] },
+  { category: 'natural-query', query: '主人以前喜欢喝什么？', evidence: ['m_drink_old'] },
+  { category: 'natural-query', query: '主人现在喜欢喝什么？', evidence: ['m_drink_new'] },
+  { category: 'natural-query', query: '我压力大的时候喜欢去哪？', evidence: ['m_walk'] },
+  { category: 'natural-query', query: '家里的猫叫什么？', evidence: ['m_cat'] },
+  { category: 'natural-query', query: '主人还喜欢蓝鲸吗？', evidence: ['m_whale'] },
   // Abstention: no evidence exists; must return an empty list rather than noise.
   { category: 'abstention', query: '量子火锅马拉松', evidence: [] },
   { category: 'abstention', query: '火星房产证', evidence: [] },
   { category: 'abstention', query: '不存在的词xyz', evidence: [] },
+  { category: 'abstention', query: '火星上的房产证是什么颜色？', evidence: [] },
 ];
 
 const LIMIT = 5;
@@ -145,7 +159,7 @@ function evaluate(searchFn) {
   }, 0) / scoring.length;
   const abstentionAccuracy = abstention.filter((r) => r.ids.length === 0).length / abstention.length;
   const byCategory = {};
-  for (const cat of ['single-session', 'multi-session', 'knowledge-update', 'recency']) {
+  for (const cat of ['single-session', 'multi-session', 'knowledge-update', 'recency', 'natural-query']) {
     const subset = scoring.filter((r) => r.category === cat);
     byCategory[cat] = {
       count: subset.length,
@@ -200,6 +214,13 @@ const reflectedSummary = engine.call({ op: 'context_summary', state: grownState,
 const reflectionOk = reflection.ok && Array.isArray(lastReflection?.sourceMemoryIds)
   && lastReflection.sourceMemoryIds.join(',') === 'm_whale,m_matcha'
   && reflectedSummary.ok && reflectedSummary.text.includes('（基于 2 条记忆）');
+const deletedRef = engine.call({ op: 'state_delete_memory', body: { id: 'm_whale' }, now: NOW });
+const afterDeleteRef = engine.call({ op: 'state_get' }).state;
+const afterDeleteEntry = afterDeleteRef.personality.history[afterDeleteRef.personality.history.length - 1];
+const afterDeleteSummary = engine.call({ op: 'context_summary', state: afterDeleteRef, now: NOW });
+const deleteCleanupOk = deletedRef.ok && Array.isArray(afterDeleteEntry?.sourceMemoryIds)
+  && afterDeleteEntry.sourceMemoryIds.join(',') === 'm_matcha'
+  && afterDeleteSummary.ok && afterDeleteSummary.text.includes('（基于 1 条记忆）');
 
 // Dynamic persona / boundary checks (PersonaGym / dynamic persona-coherence inspired,
 // but local deterministic checks rather than the official benchmark).
@@ -233,6 +254,7 @@ const behaviorChecks = [
   ['记忆编辑更新内容并保留元数据', editOk],
   ['成长记录拒绝不存在的记忆 id 且不改状态', rejectOk],
   ['成长记录引用真实记忆(去重)并在摘要标注来源', reflectionOk],
+  ['删除被引用记忆后清理 sourceMemoryIds 并更新摘要', deleteCleanupOk],
   ['状态摘要显示最近 3 条情绪趋势(旧→新)', emotionTrendSummary.ok && emotionTrendSummary.text.includes('最近情绪记录（旧→新）：calm → joy → trust')],
 ];
 const behaviorPassed = behaviorChecks.filter(([, ok]) => ok).length;
